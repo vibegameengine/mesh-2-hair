@@ -98,6 +98,8 @@ interface PropertiesSidebarProps {
   activePreset: HairStylePresetId;
   activeExample: ExampleModelId | null;
   stats: HairStats | null;
+  /** Progress (`0..1`) of a background strand regeneration, or `null` when none is pending. */
+  strandGenerationProgress?: number | null;
   loading?: boolean;
   exportingGlb: boolean;
   canUndo: boolean;
@@ -295,6 +297,7 @@ export function PropertiesSidebar({
   activePreset,
   activeExample,
   stats,
+  strandGenerationProgress = null,
   loading = false,
   exportingGlb,
   canUndo,
@@ -701,9 +704,16 @@ export function PropertiesSidebar({
                     {t.sidebar.guidesUnit}
                   </span>
                   <span aria-hidden="true">·</span>
-                  <span>
-                    {Math.round(stats.timings.totalMs)} {t.sidebar.msUnit}
-                  </span>
+                  {strandGenerationProgress !== null ? (
+                    <span className="text-[#d6a266]" role="status">
+                      {t.sidebar.generatingStrands}{' '}
+                      {Math.round(strandGenerationProgress * 100)}%
+                    </span>
+                  ) : (
+                    <span>
+                      {Math.round(stats.timings.totalMs)} {t.sidebar.msUnit}
+                    </span>
+                  )}
                 </>
               ) : (
                 <>

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { runStepsToCompletion, type ProgressSteps } from '../incremental';
 import type {
   AnalyzedSurface,
   FacialSemanticAnalysis,
@@ -15,7 +16,7 @@ import {
 } from './3a_semanticClassifier';
 import {
   buildMacroLockDiagnosticGeometries,
-  extractMacroLocks,
+  extractMacroLocksSteps,
 } from './3b_macroLockAnalyzer';
 
 function hashCell(ix: number, iy: number, iz: number): number {
@@ -357,6 +358,17 @@ export function segmentHairVolume(
   surface: AnalyzedSurface,
   config: SegmentationConfig
 ): SegmentedHairVolume {
+  return runStepsToCompletion(segmentHairVolumeSteps(surface, config));
+}
+
+/**
+ * Time-sliceable form of {@link segmentHairVolume}: yields between triangles, samples and
+ * macro-lock passes (progress `0`, no estimate) and returns the same volume.
+ */
+export function* segmentHairVolumeSteps(
+  surface: AnalyzedSurface,
+  config: SegmentationConfig
+): ProgressSteps<SegmentedHairVolume> {
   const { samples, totalTriangles, triWeldedIndices, weldedPositions } =
     surface;
   const { useChromaKey } = resolveRequestedSemantics(config);
@@ -434,6 +446,7 @@ export function segmentHairVolume(
     resolvedZones.eyebrows && !detectedZones.eyebrows;
 
   for (let t = 0; t < totalTriangles; t++) {
+    if ((t & 1023) === 0) yield 0;
     const s = samples[t];
     if (s.area < 1e-9) continue;
 
@@ -1692,6 +1705,7 @@ export function segmentHairVolume(
   const shellRadiusSq = shellRadius * shellRadius;
 
   for (let t = 0; t < totalTriangles; t++) {
+    if ((t & 255) === 0) yield 0;
     const s = samples[t];
     if (s.area < 1e-9) continue;
     const zId = triangleZoneIds[t];
@@ -1841,6 +1855,7 @@ export function segmentHairVolume(
     }
 
     while (qHead < qTail) {
+      if ((qHead & 32767) === 0) yield 0;
       const cur = bfsQueue[qHead++];
       const iz = (cur / occSlice) | 0;
       const rem = cur - iz * occSlice;
@@ -1966,6 +1981,7 @@ export function segmentHairVolume(
   const detSkinTris: number[] = [];
   let skinMinY = Infinity;
   for (let t = 0; t < totalTriangles; t++) {
+    if ((t & 4095) === 0) yield 0;
     const zId = triangleZoneIds[t];
     if (
       (zId === -1 && oralCavityMask[t] === 0) ||
@@ -1992,6 +2008,7 @@ export function segmentHairVolume(
     const detSkinHead = new Int32Array(DET_SKIN_BUCKETS).fill(-1);
     const detSkinNext = new Int32Array(detSkinTris.length).fill(-1);
     for (let si = 0; si < detSkinTris.length; si++) {
+      if ((si & 4095) === 0) yield 0;
       const st = samples[detSkinTris[si]];
       const h = hashDetSkin(
         Math.floor(st.px / detSkinCell),
@@ -2007,6 +2024,7 @@ export function segmentHairVolume(
     const minDetachedAirRun = Math.max(occVoxelSize * 1.2, faceUnit * 0.12);
 
     for (let i = 0; i < N; i++) {
+      if ((i & 255) === 0) yield 0;
       if (rawGroupList[i] !== 0) continue;
       const t = activeSampleIndices[i];
       if (dermalUnderlayerMask[t] === 1) continue;
@@ -2124,6 +2142,7 @@ export function segmentHairVolume(
     const vDetHit = new Uint16Array(WN_DET);
     const vTotHit = new Uint16Array(WN_DET);
     for (let i = 0; i < N; i++) {
+      if ((i & 1023) === 0) yield 0;
       if (rawGroupList[i] !== 0) continue;
       const t = activeSampleIndices[i];
       if (dermalUnderlayerMask[t] === 1) continue;
@@ -2136,6 +2155,7 @@ export function segmentHairVolume(
     }
     const cleanedDet = new Uint8Array(detachedHairMask);
     for (let i = 0; i < N; i++) {
+      if ((i & 1023) === 0) yield 0;
       if (rawGroupList[i] !== 0) continue;
       const t = activeSampleIndices[i];
       if (dermalUnderlayerMask[t] === 1 || samples[t].py < chinY - faceUnit * 0.03) {
@@ -2233,6 +2253,7 @@ export function segmentHairVolume(
   let hasFacialSculptTris = false;
 
   for (let t = 0; t < totalTriangles; t++) {
+    if ((t & 4095) === 0) yield 0;
     const zId = triangleZoneIds[t];
     const isFacialSculpt =
       (zId === 1 || zId === 2 || mannequinFacialBevelMask[t] === 1) &&
@@ -2623,6 +2644,7 @@ export function segmentHairVolume(
   const sampleColorConf = new Float32Array(N);
 
   for (let i = 0; i < N; i++) {
+    if ((i & 255) === 0) yield 0;
     const triIdx = activeSampleIndices[i];
     const s = samples[triIdx];
     const groupId = rawGroupList[i];
@@ -3375,6 +3397,7 @@ export function segmentHairVolume(
   if (WN > 0 && N > 0) {
     const vCounts = new Uint32Array(WN);
     for (let i = 0; i < N; i++) {
+      if ((i & 4095) === 0) yield 0;
       if (sampleGroupIds[i] !== 0) continue;
       const t = activeSampleIndices[i];
       if (samples[t].py < chinY) continue;
@@ -3388,6 +3411,7 @@ export function segmentHairVolume(
       const vActivePos = new Uint32Array(vOffsets[WN]);
       vCounts.fill(0);
       for (let i = 0; i < N; i++) {
+        if ((i & 4095) === 0) yield 0;
         if (sampleGroupIds[i] !== 0) continue;
         const t = activeSampleIndices[i];
         if (samples[t].py < chinY) continue;
@@ -3400,8 +3424,10 @@ export function segmentHairVolume(
       const smoothPasses = 2;
       const scratchFlow = new Float32Array(N * 3);
       for (let pass = 0; pass < smoothPasses; pass++) {
+        yield 0;
         scratchFlow.set(sampleFlowDirections);
         for (let i = 0; i < N; i++) {
+          if ((i & 2047) === 0) yield 0;
           if (sampleGroupIds[i] !== 0) continue;
           const t = activeSampleIndices[i];
           const s = samples[t];
@@ -3468,6 +3494,7 @@ export function segmentHairVolume(
     const WN_COL = surface.weldedPositions.length / 3;
     const vCounts = new Uint32Array(WN_COL);
     for (let i = 0; i < N; i++) {
+      if ((i & 4095) === 0) yield 0;
       const t = activeSampleIndices[i];
       vCounts[surface.triWeldedIndices[t * 3]]++;
       vCounts[surface.triWeldedIndices[t * 3 + 1]]++;
@@ -3475,11 +3502,13 @@ export function segmentHairVolume(
     }
     const vOffsets = new Uint32Array(WN_COL + 1);
     for (let w = 0; w < WN_COL; w++) {
+      if ((w & 8191) === 0) yield 0;
       vOffsets[w + 1] = vOffsets[w] + vCounts[w];
     }
     const vActiveList = new Uint32Array(vOffsets[WN_COL]);
     vCounts.fill(0);
     for (let i = 0; i < N; i++) {
+      if ((i & 4095) === 0) yield 0;
       const t = activeSampleIndices[i];
       for (let k = 0; k < 3; k++) {
         const w = surface.triWeldedIndices[t * 3 + k];
@@ -3499,6 +3528,7 @@ export function segmentHairVolume(
     const refChromaB = refB / refLuma;
 
     for (let i = 0; i < N; i++) {
+      if ((i & 4095) === 0) yield 0;
       const r = sampleCleanColors[i * 3];
       const g = sampleCleanColors[i * 3 + 1];
       const b = sampleCleanColors[i * 3 + 2];
@@ -3515,7 +3545,9 @@ export function segmentHairVolume(
     }
 
     for (let pass = 0; pass < 5; pass++) {
+      yield 0;
       for (let i = 0; i < N; i++) {
+        if ((i & 2047) === 0) yield 0;
         const cSelf = confCur[i];
         const gid = sampleGroupIds[i];
         if (cSelf >= 0.88 || gid === 3 || gid === 4) {
@@ -3566,6 +3598,7 @@ export function segmentHairVolume(
     }
 
     for (let i = 0; i < N; i++) {
+      if ((i & 4095) === 0) yield 0;
       const gid = sampleGroupIds[i];
       if (gid === 3 || gid === 4) continue;
       let chrR = chromCur[i * 3];
@@ -3609,12 +3642,13 @@ export function segmentHairVolume(
   // (Dermal underlayer triangles grow dedicated anatomical imbricated follicular-unit strands in Stage 4!)
   const scalpOnlyMask = new Uint8Array(totalTriangles);
   for (let t = 0; t < totalTriangles; t++) {
+    if ((t & 8191) === 0) yield 0;
     if (triangleZoneIds[t] === 0 && dermalUnderlayerMask[t] === 0) {
       scalpOnlyMask[t] = 1;
     }
   }
 
-  const macroLocks = extractMacroLocks(
+  const macroLocks = yield* extractMacroLocksSteps(
     surface,
     semantics,
     activeSampleIndices,
@@ -3635,6 +3669,7 @@ export function segmentHairVolume(
   // Guarantees scalp hair strands NEVER pierce the forehead, temple, cheek, neck, or exposed ear cartilage!
   const skinTriIndices: number[] = [];
   for (let t = 0; t < totalTriangles; t++) {
+    if ((t & 8191) === 0) yield 0;
     const zId = triangleZoneIds[t];
     if (zId === -1 || zId === 3 || zId === 4) {
       skinTriIndices.push(t);
@@ -3653,6 +3688,7 @@ export function segmentHairVolume(
   const skinCellHead = new Int32Array(SKIN_BUCKETS).fill(-1);
   const skinCellNext = new Int32Array(skinCount).fill(-1);
   for (let si = 0; si < skinCount; si++) {
+    if ((si & 8191) === 0) yield 0;
     const s = samples[skinTriArr[si]];
     const h = hashSkinCell(
       Math.floor(s.px / skinCellSize),
