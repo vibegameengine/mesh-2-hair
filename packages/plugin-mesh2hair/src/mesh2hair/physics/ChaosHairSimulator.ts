@@ -354,6 +354,24 @@ export class ChaosHairSimulator {
     const selectedGuides: number[] = [];
     const isSelected = new Uint8Array(strandCount);
 
+    let hasLongTiedGuides = false;
+    if (this.isTiedHairstyle) {
+      let longCount = 0;
+      for (let s = 0; s < strandCount; s++) {
+        if (activeMask && activeMask[s] === 0) continue;
+        if (
+          this.strandPinEnd[s] < P - 1 &&
+          this.strandLooseArcLengths[s] >= 0.075
+        ) {
+          longCount++;
+          if (longCount >= 16) {
+            hasLongTiedGuides = true;
+            break;
+          }
+        }
+      }
+    }
+
     // 1. Seed with spatially & directionally diverse bucket representatives across (groupId, pinRegime, angle sector, height band, length tier, sweep octant)
     const bucketBest = new Map<number, number>();
     for (let s = 0; s < strandCount; s++) {
@@ -362,6 +380,9 @@ export class ChaosHairSimulator {
       if (gid > 2) continue;
       // Full-pinned swept scalp/nape strands (`pinEnd >= P - 1`) move 100% rigidly with the head without consuming dynamic guide slots
       if (this.strandPinEnd[s] >= P - 1) continue;
+      if (hasLongTiedGuides && gid === 0 && this.strandLooseArcLengths[s] < 0.075) {
+        continue;
+      }
 
       const sBase = s * P * 3;
       const rx = cloud.positions[sBase];
@@ -422,6 +443,9 @@ export class ChaosHairSimulator {
         if (activeMask && activeMask[s] === 0) continue;
         if (this.strandPinEnd[s] >= P - 1) continue;
         const gid = cloud.strandGroupIds[s] ?? 0;
+        if (hasLongTiedGuides && gid === 0 && this.strandLooseArcLengths[s] < 0.075) {
+          continue;
+        }
         if (gid <= 2 && !isSelected[s] && cloud.strandGuideFlags[s] === 1) {
           extraMacro.push(s);
         }
@@ -816,7 +840,7 @@ export class ChaosHairSimulator {
           this.guideLooseArcLengths[this.strandGuide1[s]] * (1 - w0);
         this.strandLenScale[s] = THREE.MathUtils.clamp(
           sLooseArc / Math.max(0.01, gLooseArc),
-          0.45,
+          this.isTiedHairstyle ? 0.15 : 0.45,
           1.35
         );
       } else {
@@ -971,8 +995,10 @@ export class ChaosHairSimulator {
       if (z < cz + crz * 0.05 && napeRho(x, y, z) <= 1.02 * rhoScale) {
         return true;
       }
+      const minDermY =
+        z < cz + crz * 0.12 ? chinY - fu * 0.54 : chinY - fu * 0.16;
       if (
-        y >= chinY - fu * 0.16 &&
+        y >= minDermY &&
         isNearAttachedDermis(x, y, z, baseScalpThickness * rhoScale)
       ) {
         return true;
@@ -980,8 +1006,9 @@ export class ChaosHairSimulator {
       return false;
     };
 
-    // 1. Inspect explicit rigid cuffs + hanging band cross-section to distinguish Tied vs Untied hairstyles
+    // 1. Inspect explicit rigid cuffs, Stage-3 tied gather hubs, and hanging band cross-section to distinguish Tied vs Untied hairstyles
     const cuffs = volume.cuffAnchors ?? [];
+    const tiedHubs = volume.tiedGatherHubs ?? [];
     let leftHang = 0;
     let rightHang = 0;
     let centerRearHang = 0;
@@ -1027,11 +1054,13 @@ export class ChaosHairSimulator {
     }
 
     const isTwinTails =
-      leftHang >= 24 &&
-      rightHang >= 24 &&
-      centerRearHang < 0.045 * (leftHang + rightHang);
+      tiedHubs.length >= 2 ||
+      (leftHang >= 24 &&
+        rightHang >= 24 &&
+        centerRearHang < 0.045 * (leftHang + rightHang));
 
-    let isSingleConvergedTail = cuffs.length > 0;
+    let isSingleConvergedTail =
+      cuffs.length > 0 || (tiedHubs.length === 1 && !isTwinTails);
     if (!isTwinTails && !isSingleConvergedTail && rearHangXs.length >= 40 && scalpRootXs.length >= 40) {
       rearHangXs.sort((a, b) => a - b);
       scalpRootXs.sort((a, b) => a - b);
@@ -1065,7 +1094,32 @@ export class ChaosHairSimulator {
     }
     const tieZones: TieZone[] = [];
 
-    if (cuffs.length > 0) {
+    const measuredAcc =
+      cloud.accessoriesFitted !== false ? (cloud.measuredAccessories ?? []) : [];
+    if (measuredAcc.length > 0) {
+      let topAccY = -Infinity;
+      for (let ai = 0; ai < measuredAcc.length; ai++) {
+        if (measuredAcc[ai].center[1] > topAccY) {
+          topAccY = measuredAcc[ai].center[1];
+        }
+      }
+      for (let ai = 0; ai < measuredAcc.length; ai++) {
+        const acc = measuredAcc[ai];
+        if (topAccY - acc.center[1] <= fu * 0.2) {
+          tieZones.push({
+            cx: acc.center[0],
+            cy: acc.center[1],
+            cz: acc.center[2],
+            radius: isTwinTails
+              ? Math.max(0.04, acc.meanOuterRadius * 1.1)
+              : Math.max(0.034, acc.meanOuterRadius * 1.14),
+            floorY: isTwinTails
+              ? acc.minY + fu * 0.004
+              : acc.minY - 0.004,
+          });
+        }
+      }
+    } else if (cuffs.length > 0) {
       // Pin through the topmost cranial/gather cuff(s) (cuffs are ordered top-to-bottom; lower cuffs near the tip swing with the braid!)
       const topCuffY = cuffs[0].center[1];
       for (let ci = 0; ci < cuffs.length; ci++) {
@@ -1075,10 +1129,23 @@ export class ChaosHairSimulator {
             cx: c.center[0],
             cy: c.center[1],
             cz: c.center[2],
-            radius: Math.max(0.04, c.outerRadius * 1.55 + fu * 0.05),
-            floorY: c.minY - fu * 0.015,
+            radius: isTwinTails
+              ? Math.max(0.04, c.outerRadius * 1.08)
+              : Math.max(0.032, c.outerRadius * 1.12),
+            floorY: isTwinTails ? c.minY + fu * 0.005 : c.minY - 0.004,
           });
         }
+      }
+    } else if (tiedHubs.length > 0) {
+      for (let hi = 0; hi < tiedHubs.length; hi++) {
+        const h = tiedHubs[hi];
+        tieZones.push({
+          cx: h.cuffCenter[0],
+          cy: h.cuffCenter[1],
+          cz: h.cuffCenter[2],
+          radius: Math.max(0.045, h.outerRadius * 1.14),
+          floorY: h.minY,
+        });
       }
     } else if (isTwinTails) {
       for (const side of [-1, 1] as const) {
@@ -1232,6 +1299,18 @@ export class ChaosHairSimulator {
         }
       }
 
+      const isNearGatherThroat = tiedHubs.some((h) => {
+        const r = Math.max(0.042, h.outerRadius * 1.5 + fu * 0.045);
+        const dx = tipX - h.throatCenter[0];
+        const dy = tipY - h.throatCenter[1];
+        const dz = tipZ - h.throatCenter[2];
+        return dx * dx + dy * dy + dz * dz <= r * r;
+      });
+      const tipTerminatesOnScalpOrTie =
+        isOnAttachedHeadOrNape(tipX, tipY, tipZ, 1.08) ||
+        isInsideOrAboveTie(tipX, tipY, tipZ) ||
+        isNearGatherThroat;
+
       // Posterior medial nape guard on Twin Tails: any rear hair sitting between the two lateral ties (`|x - cx| < 0.44 * crx`, `z < cz`)
       // is swept nape/occipital hair, never a loose swinging tail!
       const isMedialPosteriorNapeOnTwinTails =
@@ -1245,11 +1324,12 @@ export class ChaosHairSimulator {
 
       const hasLooseTail =
         detachedDistalCount >= 2 &&
+        !tipTerminatesOnScalpOrTie &&
         !isMedialPosteriorNapeOnTwinTails &&
         reachesBelowCuffTie;
 
       if (!hasLooseTail) {
-        // Swept cranial scalp or posterior nape strand: pin 100% rigidly to head!
+        // Swept cranial scalp, behind-ear, or posterior nape strand: pin 100% rigidly to head!
         this.strandPinEnd[s] = P - 1;
         this.strandLooseArcLengths[s] = 0;
         continue;
@@ -1366,17 +1446,22 @@ export class ChaosHairSimulator {
           packedPW = p;
         } else if (pinS > 0 || pinG > 0) {
           const uLoose = (p - pinS) / Math.max(1, maxP - pinS);
+          const useArcLockstep = baseLenScale < 0.88;
+          const uGuide = useArcLockstep ? uLoose * baseLenScale : uLoose;
           const pMapped = Math.min(
             maxP,
-            Math.max(pinG + 1, Math.round(pinG + uLoose * (maxP - pinG)))
+            Math.max(pinG + 1, Math.round(pinG + uGuide * (maxP - pinG)))
           );
+          const onset = THREE.MathUtils.clamp(uGuide / 0.24, 0, 1);
+          const smoothOnset = onset * onset * (3 - 2 * onset);
+          const scaleFactor = useArcLockstep ? 1.0 : baseLenScale;
           const effScale = THREE.MathUtils.clamp(
-            baseLenScale * Math.min(1, 0.35 + 1.3 * uLoose),
-            0.12,
+            scaleFactor * (0.04 + 0.96 * smoothOnset),
+            0.04,
             1.35
           );
           packedPW =
-            pMapped + THREE.MathUtils.clamp(effScale * 0.5, 0.06, 0.75);
+            pMapped + THREE.MathUtils.clamp(effScale * 0.5, 0.02, 0.75);
         }
 
         for (let c = 0; c < colsPerRing; c++) {
@@ -2096,8 +2181,24 @@ export class ChaosHairSimulator {
         const localScale = localShapeBase * shortStrandBoost;
         const globalScale = globalShapeBase * shortStrandBoost;
 
-        // B. Symmetric TressFX Local Shape Constraint + Anisotropic Follicular / Tie-Exit Resistance
-        if (firstFree < P) {
+        // B. Symmetric TressFX Local Shape Constraint + Anisotropic Follicular / Bundled Tie-Exit Collar Resistance
+        if (pinEnd > 0) {
+          const collarSpan = Math.min(11, P - firstFree);
+          for (let cStep = 0; cStep < collarSpan; cStep++) {
+            const pCol = firstFree + cStep;
+            const idxCol = base + pCol * 3;
+            const collarT = 1 - (cStep + 0.5) / (collarSpan + 0.5);
+            const collarPull = Math.min(
+              0.84,
+              rootPull * 0.42 + collarT * collarT * 0.62
+            );
+            gPos[idxCol] += (rigidWorld[idxCol] - gPos[idxCol]) * collarPull;
+            gPos[idxCol + 1] +=
+              (rigidWorld[idxCol + 1] - gPos[idxCol + 1]) * collarPull;
+            gPos[idxCol + 2] +=
+              (rigidWorld[idxCol + 2] - gPos[idxCol + 2]) * collarPull;
+          }
+        } else if (firstFree < P) {
           const idx1 = base + firstFree * 3;
           gPos[idx1] += (rigidWorld[idx1] - gPos[idx1]) * rootPull;
           gPos[idx1 + 1] += (rigidWorld[idx1 + 1] - gPos[idx1 + 1]) * rootPull;
@@ -2138,8 +2239,13 @@ export class ChaosHairSimulator {
               kLocal *= 1 + canalAniso * canalTier * backFactor;
             }
           }
-          if (kLocal > 0.45) kLocal = 0.45;
-          if (p === firstFree) {
+          if (pinEnd > 0 && freeP <= 6) {
+            const collarAlpha = 1 - (freeP - 1) / 6;
+            kLocal = Math.max(kLocal, collarAlpha * collarAlpha * 0.66);
+          }
+          const maxKLocal = pinEnd > 0 && freeP <= 6 ? 0.68 : 0.45;
+          if (kLocal > maxKLocal) kLocal = maxKLocal;
+          if (p === firstFree || (pinEnd > 0 && freeP <= 4)) {
             gPos[idx] += errX * kLocal;
             gPos[idx + 1] += errY * kLocal;
             gPos[idx + 2] += errZ * kLocal;
@@ -2507,30 +2613,55 @@ export class ChaosHairSimulator {
         let wzPos = pivZ + (m20 * lx + m21 * ly + m22 * lz) + htz;
 
         if (simEnabled && p > pinS) {
-          let pMapped = p;
+          let pFloat = p;
           let effScale = baseLenScale;
           if (pinS > 0 || pinG > 0) {
             const uLoose = (p - pinS) / Math.max(1, maxP - pinS);
-            pMapped = Math.min(
-              maxP,
-              Math.max(pinG + 1, Math.round(pinG + uLoose * (maxP - pinG)))
+            const useArcLockstep = baseLenScale < 0.88;
+            const uGuide = useArcLockstep ? uLoose * baseLenScale : uLoose;
+            pFloat = THREE.MathUtils.clamp(
+              pinG + uGuide * (maxP - pinG),
+              pinG,
+              maxP
             );
+            const onset = THREE.MathUtils.clamp(uGuide / 0.24, 0, 1);
+            const smoothOnset = onset * onset * (3 - 2 * onset);
+            const scaleFactor = useArcLockstep ? 1.0 : baseLenScale;
             effScale = THREE.MathUtils.clamp(
-              baseLenScale * Math.min(1, 0.35 + 1.3 * uLoose),
-              0.12,
+              scaleFactor * (0.04 + 0.96 * smoothOnset),
+              0.04,
               1.35
             );
           }
 
-          const gp0 = g0Base + pMapped * 3;
-          const gp1 = g1Base + pMapped * 3;
-          const dx0 = this.guidePos[gp0] - this.guideRigidWorld[gp0];
-          const dy0 = this.guidePos[gp0 + 1] - this.guideRigidWorld[gp0 + 1];
-          const dz0 = this.guidePos[gp0 + 2] - this.guideRigidWorld[gp0 + 2];
+          const p0 = Math.floor(pFloat);
+          const p1 = Math.min(maxP, p0 + 1);
+          const pf = pFloat - p0;
+          const pf0 = 1 - pf;
 
-          const dx1 = this.guidePos[gp1] - this.guideRigidWorld[gp1];
-          const dy1 = this.guidePos[gp1 + 1] - this.guideRigidWorld[gp1 + 1];
-          const dz1 = this.guidePos[gp1 + 2] - this.guideRigidWorld[gp1 + 2];
+          const gp0a = g0Base + p0 * 3;
+          const gp0b = g0Base + p1 * 3;
+          const dx0 =
+            (this.guidePos[gp0a] - this.guideRigidWorld[gp0a]) * pf0 +
+            (this.guidePos[gp0b] - this.guideRigidWorld[gp0b]) * pf;
+          const dy0 =
+            (this.guidePos[gp0a + 1] - this.guideRigidWorld[gp0a + 1]) * pf0 +
+            (this.guidePos[gp0b + 1] - this.guideRigidWorld[gp0b + 1]) * pf;
+          const dz0 =
+            (this.guidePos[gp0a + 2] - this.guideRigidWorld[gp0a + 2]) * pf0 +
+            (this.guidePos[gp0b + 2] - this.guideRigidWorld[gp0b + 2]) * pf;
+
+          const gp1a = g1Base + p0 * 3;
+          const gp1b = g1Base + p1 * 3;
+          const dx1 =
+            (this.guidePos[gp1a] - this.guideRigidWorld[gp1a]) * pf0 +
+            (this.guidePos[gp1b] - this.guideRigidWorld[gp1b]) * pf;
+          const dy1 =
+            (this.guidePos[gp1a + 1] - this.guideRigidWorld[gp1a + 1]) * pf0 +
+            (this.guidePos[gp1b + 1] - this.guideRigidWorld[gp1b + 1]) * pf;
+          const dz1 =
+            (this.guidePos[gp1a + 2] - this.guideRigidWorld[gp1a + 2]) * pf0 +
+            (this.guidePos[gp1b + 2] - this.guideRigidWorld[gp1b + 2]) * pf;
 
           wxPos += (dx0 * w0 + dx1 * w1) * effScale;
           wyPos += (dy0 * w0 + dy1 * w1) * effScale;

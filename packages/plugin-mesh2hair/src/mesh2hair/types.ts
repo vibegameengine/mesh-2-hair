@@ -355,6 +355,60 @@ export interface RigidCuffAnchor {
 }
 
 /**
+ * Post-groom 3D physical measurement of a hair clip, tie, cuff, or scrunchie
+ * evaluated directly from its 3D mesh geometry and passing formed hair stream.
+ */
+export interface MeasuredHairAccessory {
+  id: number;
+  center: [number, number, number];
+  /** Unit bore/stream axis aligned with passing formed hair strands */
+  axis: [number, number, number];
+  /** Orthonormal transverse basis vectors perpendicular to axis */
+  uAxis: [number, number, number];
+  vAxis: [number, number, number];
+  /** Axial slab bounds relative to center along axis */
+  minAxial: number;
+  maxAxial: number;
+  axialWidth: number;
+  minY: number;
+  maxY: number;
+  /** Number of polar angular sectors around (uAxis, vAxis) */
+  sectorCount: number;
+  /** Measured physical inner lumen clearance radius per polar sector */
+  lumenProfile: Float32Array;
+  /** Measured outer sculptural accessory radius per polar sector */
+  outerProfile: Float32Array;
+  meanLumenRadius: number;
+  meanOuterRadius: number;
+  color: [number, number, number];
+  triangleCount: number;
+  surfaceArea: number;
+  /** Number of formed hair strands captured and fitted to this accessory */
+  capturedStrandCount: number;
+}
+
+/**
+ * Cranial hair-tie gather hub separating taut skull-swept scalp hair (`detachedHairMask = 0`)
+ * from emerging free ponytails or braids (`detachedHairMask = 1`).
+ */
+export interface TiedGatherHub {
+  id: number;
+  /** Inner bore center of the tie where attached scalp locks gather smoothly under the tie */
+  throatCenter: [number, number, number];
+  /** Center of the rigid cuff ring (or attached-to-detached junction centroid if uncuffed) */
+  cuffCenter: [number, number, number];
+  /** Unit vector pointing outward from the skull through the tie into the emerging tail/braid */
+  outSkullDir: [number, number, number];
+  /** Monotonic unit flow direction passing through the tie bore into the emerging upper braid/tail */
+  exitFlowDir?: [number, number, number];
+  outerRadius: number;
+  innerRadius: number;
+  minY: number;
+  maxY: number;
+  side: 'left' | 'right' | 'rear';
+}
+
+/**
  * Triangle counts per semantic zone for UI feedback in Wizard Step 2.
  */
 export interface SemanticZoneTriangleCounts {
@@ -385,6 +439,8 @@ export interface SegmentedHairVolume {
   detachedHairMask?: Uint8Array;
   /** Extracted rigid cuff / hair-tie anchors ordered from top to bottom */
   cuffAnchors?: RigidCuffAnchor[];
+  /** Detected cranial gather tie hubs (2 for bilateral Twin Tails, 1 for single occipital braid/ponytail, empty for untied hair) */
+  tiedGatherHubs?: TiedGatherHub[];
   /** Returns true if the 3D chord AB exits occupied hair/head volume into >= minAirGapMeters of empty exterior air */
   isEmptyExteriorAirBetween?: (
     ax: number,
@@ -451,6 +507,7 @@ export interface SegmentedHairVolume {
   ) => boolean;
   buildBaseMannequinGeometry: (options?: {
     includeHairUnderCap?: boolean;
+    includeAccessories?: boolean;
   }) => THREE.BufferGeometry;
   /** Builds live chroma-keyed bust + despilled remaining hair mesh preview for Step 01 tuning */
   buildKeyedPreviewGeometry?: () => THREE.BufferGeometry;
@@ -497,6 +554,14 @@ export interface TracedStrandCloud {
   strandWidthScales?: Float32Array;
   /** Optional active visibility mask (1 = active, 0 = deleted via Refine Delete/Cut tools; omitted = all active) */
   strandActive?: Uint8Array;
+  /** Biological groom positions BEFORE measuring & fitting rigid clips/ties (length: strandCount * pointsPerStrand * 3) */
+  unfittedPositions?: Float32Array;
+  /** Groom positions AFTER measuring & fitting to 3D accessories (length: strandCount * pointsPerStrand * 3) */
+  fittedPositions?: Float32Array;
+  /** 3D accessories measured after biological hair growth and fitted to the formed groom */
+  measuredAccessories?: MeasuredHairAccessory[];
+  /** True when `positions` currently reflects `fittedPositions`, false when reflecting `unfittedPositions` */
+  accessoriesFitted?: boolean;
 }
 
 /**
@@ -593,6 +658,8 @@ export interface StrandTraceConfig {
   volumeFill: number;
   /** Automatically detects, deflects, and culls impossible strands intersecting the interior of the head/neck/body mesh (default: true) */
   autoCleanInterior?: boolean;
+  /** Measure 3D clips/ties after biological scalp-to-tip hair generation and physically fit the formed groom to them (default: true; false = keep unfitted biological groom) */
+  fitAccessories?: boolean;
   /** 0..1 optional post-pass residual underfill refiner (0 = off / 100% default output; >0 fills uncovered exterior silhouette regions while culling inner cavity walls) */
   underfillRefinement?: number;
   /** 0..0.55 fraction of scalp strand budget dedicated to Blue-Noise Follicular-Unit dermal under-canopy shingling */

@@ -72,6 +72,8 @@ export const en: TranslationCatalog = {
   app: {
     splitRawGlb: 'Raw GLB (Keyed)',
     splitCleanHair: 'Clean 3D Hair',
+    splitBeforeAccessoryFit: 'Before Fit (Scalp Growth)',
+    splitAfterAccessoryFit: 'After Fit (Measured Ties)',
     brushActiveHint: '3D Brush Active: LMB — paint zone',
     rootEditHint:
       'Edit Mode (Tab): drag XYZ arrows or node · Shift+LMB add · X delete',
@@ -197,6 +199,11 @@ export const en: TranslationCatalog = {
       clearOverrides: 'Reset Edits',
     },
     step3: {
+      accessoryFitTitle: 'Accessory Fitting',
+      accessoryFitBefore: 'Before Fit',
+      accessoryFitAfter: 'After Fit',
+      accessoryFitSplit: 'Before / After',
+      accessoryFitCountSuffix: 'ties',
       algorithmTitle: 'Strand Generation Method',
       generationMethods: {
         macroLocks: 'Locks → Length',

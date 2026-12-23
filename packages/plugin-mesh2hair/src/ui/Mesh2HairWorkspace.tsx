@@ -70,6 +70,7 @@ import {
   serializeProjectToJsonString,
 } from '../projectPersistence';
 import type {
+  AccessoryFitViewMode,
   BaseMeshVisibility,
   ExampleModelId,
   ExportDestinationId,
@@ -108,6 +109,7 @@ const INITIAL_VIEWPORT: HairViewportSettings = {
   baseMeshVisibility: 'hidden',
   splitPosition: 0,
   showKeyedPreview: true,
+  accessoryFitView: 'after',
   showSemanticZones: false,
   showMacroLocks: false,
   showGrowthZone: false,
@@ -567,11 +569,14 @@ export function Mesh2HairWorkspace({
 
   const syncViewportAndEnvironment = useCallback(
     (next: HairViewportSettings) => {
+      const splitActive =
+        next.displayMode === 'split' ||
+        (next.accessoryFitView === 'split' && next.displayMode !== 'original');
       engineRef.current?.applyEnvironmentSettings({
         showGrid: next.showGrid,
         sunAzimuth: next.sunAzimuth,
         sunElevation: next.sunElevation,
-        splitEnabled: next.displayMode === 'split',
+        splitEnabled: splitActive,
         splitPosition: next.splitPosition,
       });
       pluginRef.current?.applyViewportSettings(next);
@@ -808,6 +813,27 @@ export function Mesh2HairWorkspace({
     (patch: Partial<HairViewportSettings>) => {
       setViewport((prev) => {
         const next = { ...prev, ...patch };
+        syncViewportAndEnvironment(next);
+        return next;
+      });
+    },
+    [syncViewportAndEnvironment]
+  );
+
+  const handleChangeAccessoryFitView = useCallback(
+    (mode: AccessoryFitViewMode) => {
+      setViewport((prev) => {
+        const nextDisplay: ViewDisplayMode =
+          prev.displayMode === 'original' || prev.displayMode === 'split'
+            ? 'converted'
+            : prev.displayMode;
+        const next: HairViewportSettings = {
+          ...prev,
+          displayMode: nextDisplay,
+          accessoryFitView: mode,
+          showSemanticZones: false,
+          showMacroLocks: false,
+        };
         syncViewportAndEnvironment(next);
         return next;
       });
@@ -3144,34 +3170,81 @@ export function Mesh2HairWorkspace({
           )}
         </button>
       )}
+
+      {(wizardStep === 'shape' || wizardStep === 'simulation') &&
+        (stats?.measuredAccessoryCount ?? 0) > 0 && (
+          <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[#1a1c22] border border-white/12 shadow-md">
+            {(
+              [
+                { id: 'before', label: t.sidebar.step3.accessoryFitBefore },
+                { id: 'after', label: t.sidebar.step3.accessoryFitAfter },
+                { id: 'split', label: t.sidebar.step3.accessoryFitSplit },
+              ] as { id: AccessoryFitViewMode; label: string }[]
+            ).map((opt) => {
+              const active =
+                viewport.displayMode !== 'split' &&
+                viewport.displayMode !== 'original' &&
+                (viewport.accessoryFitView ?? 'after') === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => handleChangeAccessoryFitView(opt.id)}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'bg-[#f58220] text-[#15171b] font-semibold'
+                      : 'text-[#c5cbd6] hover:bg-[#232730] hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
     </div>
   ) : null;
 
+  const isAccFitSplitHud =
+    isHairStep &&
+    !isExportStep &&
+    viewport.displayMode !== 'split' &&
+    viewport.displayMode !== 'original' &&
+    (viewport.accessoryFitView ?? 'after') === 'split' &&
+    (stats?.measuredAccessoryCount ?? 0) > 0 &&
+    !stats?.hasSculptEdits;
+
   const bottomCenterHudSlot = (
     <>
-      {isHairStep && !isExportStep && viewport.displayMode === 'split' && (
-        <div className="absolute bottom-5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 px-4 py-2.5 rounded-lg bg-[#17191e] border border-white/15 shadow-lg select-none">
-          <span className="text-xs text-[#9aa1ae] whitespace-nowrap">
-            {t.app.splitRawGlb}
-          </span>
-          <input
-            type="range"
-            min={-0.48}
-            max={0.48}
-            step={0.01}
-            value={viewport.splitPosition}
-            onChange={(e) =>
-              handleUpdateViewport({
-                splitPosition: Number(e.target.value),
-              })
-            }
-            className="w-44 studio-slider"
-          />
-          <span className="text-xs font-medium text-white whitespace-nowrap">
-            {t.app.splitCleanHair}
-          </span>
-        </div>
-      )}
+      {isHairStep &&
+        !isExportStep &&
+        (viewport.displayMode === 'split' || isAccFitSplitHud) && (
+          <div className="absolute bottom-5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 px-4 py-2.5 rounded-lg bg-[#17191e] border border-white/15 shadow-lg select-none">
+            <span className="text-xs text-[#9aa1ae] whitespace-nowrap">
+              {isAccFitSplitHud
+                ? t.app.splitBeforeAccessoryFit
+                : t.app.splitRawGlb}
+            </span>
+            <input
+              type="range"
+              min={-0.48}
+              max={0.48}
+              step={0.01}
+              value={viewport.splitPosition}
+              onChange={(e) =>
+                handleUpdateViewport({
+                  splitPosition: Number(e.target.value),
+                })
+              }
+              className="w-44 studio-slider"
+            />
+            <span className="text-xs font-medium text-white whitespace-nowrap">
+              {isAccFitSplitHud
+                ? t.app.splitAfterAccessoryFit
+                : t.app.splitCleanHair}
+            </span>
+          </div>
+        )}
 
       {rootEditMode && (
         <div className="absolute bottom-5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-3 py-2 rounded-lg bg-[#171a20] border border-[#f58220]/50 shadow-xl select-none max-w-[calc(100%-24px)] overflow-x-auto">
@@ -3257,7 +3330,8 @@ export function Mesh2HairWorkspace({
 
       {wizardStep === 'shape' &&
         !rootEditMode &&
-        viewport.displayMode !== 'split' && (
+        viewport.displayMode !== 'split' &&
+        !isAccFitSplitHud && (
           <SculptAssetShelf
             open={sculptShelfOpen}
             sculpt={sculpt}
@@ -3379,6 +3453,8 @@ export function Mesh2HairWorkspace({
       onToggleKeyedPreview={(showKeyedPreview) =>
         handleUpdateViewport({ showKeyedPreview })
       }
+      accessoryFitView={viewport.accessoryFitView ?? 'after'}
+      onChangeAccessoryFitView={handleChangeAccessoryFitView}
       onOpenPipelineGuide={() => setSplashOpen(true)}
       onSelectStep={handleSelectStep}
       onSelectPreset={handleSelectPreset}

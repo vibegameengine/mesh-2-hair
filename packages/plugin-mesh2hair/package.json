@@ -20,6 +20,11 @@
     "react-dom": "^18.0.0 || ^19.0.0",
     "three": ">=0.182.0"
   },
+  "peerDependenciesMeta": {
+    "@vibegameengine/studio-engine": {
+      "optional": true
+    }
+  },
   "keywords": [
     "threejs",
     "webgpu",

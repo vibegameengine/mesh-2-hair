@@ -8,6 +8,7 @@
     "packages/*"
   ],
   "scripts": {
+    "postinstall": "node -e \"const fs=require('fs'),cp=require('child_process');if(!fs.existsSync('packages/studio-engine/package.json')){cp.execSync('git clone --depth 1 https://github.com/vibegameengine/studio-engine.git packages/studio-engine && rm -rf packages/studio-engine/.git',{stdio:'inherit'});}\"",
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",
     "preview": "vite preview",

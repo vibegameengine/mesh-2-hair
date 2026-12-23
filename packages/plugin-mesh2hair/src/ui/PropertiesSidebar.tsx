@@ -58,6 +58,7 @@ import {
   type UnfittedExportFrame,
 } from '../mesh2hair';
 import type {
+  AccessoryFitViewMode,
   ExampleModelId,
   ExportDestinationId,
   HairStats,
@@ -108,6 +109,8 @@ interface PropertiesSidebarProps {
   canRedo: boolean;
   showKeyedPreview?: boolean;
   onToggleKeyedPreview?: (showKeyed: boolean) => void;
+  accessoryFitView?: AccessoryFitViewMode;
+  onChangeAccessoryFitView?: (mode: AccessoryFitViewMode) => void;
   onOpenPipelineGuide?: () => void;
   onSelectStep: (step: WizardStepId) => void;
   onChangeExportDestination: (dest: ExportDestinationId) => void;
@@ -309,6 +312,8 @@ export function PropertiesSidebar({
   canRedo,
   showKeyedPreview = true,
   onToggleKeyedPreview,
+  accessoryFitView = 'after',
+  onChangeAccessoryFitView,
   onOpenPipelineGuide,
   onSelectStep,
   onChangeExportDestination,
@@ -1495,6 +1500,56 @@ export function PropertiesSidebar({
 
             {shapeDomainPanel === 'headHair' && (
               <>
+                {stats &&
+                  stats.measuredAccessoryCount > 0 &&
+                  onChangeAccessoryFitView && (
+                    <section className="flex flex-col gap-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <h3 className="font-semibold text-white">
+                          {t.sidebar.step3.accessoryFitTitle}
+                        </h3>
+                        <span className="font-mono text-[11px] text-[#9aa1ae] tabular-nums">
+                          {stats.measuredAccessoryCount}{' '}
+                          {t.sidebar.step3.accessoryFitCountSuffix}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1 p-1 bg-[#111317] rounded-md">
+                        {(
+                          [
+                            {
+                              id: 'before',
+                              label: t.sidebar.step3.accessoryFitBefore,
+                            },
+                            {
+                              id: 'after',
+                              label: t.sidebar.step3.accessoryFitAfter,
+                            },
+                            {
+                              id: 'split',
+                              label: t.sidebar.step3.accessoryFitSplit,
+                            },
+                          ] as { id: AccessoryFitViewMode; label: string }[]
+                        ).map((opt) => {
+                          const active = accessoryFitView === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => onChangeAccessoryFitView(opt.id)}
+                              className={`py-1.5 px-1.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap truncate cursor-pointer ${
+                                active
+                                  ? 'bg-[#f58220] text-[#15171b] font-semibold'
+                                  : 'text-[#8e96a4] hover:text-[#e6e8ec]'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  )}
+
                 {/* Generation Paradigm & Presets (Head Hair Only) */}
                 <section className="flex flex-col gap-3">
                   <div className="flex items-center justify-between text-xs">

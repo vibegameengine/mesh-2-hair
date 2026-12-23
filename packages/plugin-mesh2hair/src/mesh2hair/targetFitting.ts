@@ -4306,11 +4306,28 @@ export function transferAnchoredStrandsToTargetHead(
   };
 }
 
+interface NodeBufferLike {
+  from(
+    arrayBuffer: ArrayBufferLike,
+    byteOffset?: number,
+    length?: number
+  ): { toString(encoding: 'base64'): string };
+  from(
+    data: string,
+    encoding: 'base64'
+  ): { buffer: ArrayBufferLike; byteOffset: number; byteLength: number };
+}
+
+function getOptionalNodeBuffer(): NodeBufferLike | undefined {
+  return (globalThis as unknown as { Buffer?: NodeBufferLike }).Buffer;
+}
+
 function encodeBytesToBase64(bytes: Uint8Array): string {
-  if (typeof Buffer !== 'undefined') {
-    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString(
-      'base64'
-    );
+  const nodeBuf = getOptionalNodeBuffer();
+  if (nodeBuf) {
+    return nodeBuf
+      .from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+      .toString('base64');
   }
   const CHUNK = 0x8000;
   const parts: string[] = [];
@@ -4322,8 +4339,9 @@ function encodeBytesToBase64(bytes: Uint8Array): string {
 }
 
 function decodeBase64ToBytes(b64: string): Uint8Array {
-  if (typeof Buffer !== 'undefined') {
-    const buf = Buffer.from(b64, 'base64');
+  const nodeBuf = getOptionalNodeBuffer();
+  if (nodeBuf) {
+    const buf = nodeBuf.from(b64, 'base64');
     return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength).slice();
   }
   const bin = atob(b64);

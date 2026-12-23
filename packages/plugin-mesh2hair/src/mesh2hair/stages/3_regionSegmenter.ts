@@ -7,6 +7,7 @@ import type {
   SegmentationConfig,
   SegmentedHairVolume,
   SemanticZoneTriangleCounts,
+  TiedGatherHub,
 } from '../types';
 import {
   analyzeHairSemantics,
@@ -336,6 +337,268 @@ export function evaluateCranialPolarityAt(
     outDir[outOffset] = fx / fl;
     outDir[outOffset + 1] = fy / fl;
     outDir[outOffset + 2] = fz / fl;
+  }
+}
+
+/**
+ * Evaluates a C1-smooth cranial-shell geodesic gather polarity field `T_gather(x)` on attached scalp hair
+ * (`detachedHairMask[t] === 0`) for tied hairstyles (Twin Tails & Single Occipital Braid/Ponytail).
+ * Routes crown, temple, behind-ear, and lower-nape hair tautly along the curved skull surface into the
+ * target hair-tie throat while preserving clean sagittal parting and supra-auricular ear clearance.
+ */
+function evaluateTiedScalpGatherPolarityAt(
+  px: number,
+  py: number,
+  pz: number,
+  pnx: number,
+  pny: number,
+  pnz: number,
+  semantics: FacialSemanticAnalysis,
+  tiedGatherHubs: TiedGatherHub[],
+  outDir: Float32Array,
+  outOffset: number,
+  earApexYOverride?: number
+): void {
+  const [noseX] = semantics.noseTip;
+  const {
+    faceUnit,
+    craniumCenter,
+    craniumRadii,
+    earCenter,
+    earRadii,
+  } = semantics;
+  const [cranCx, cranCy, cranCz] = craniumCenter;
+  const [cranRx, cranRy, cranRz] = craniumRadii;
+  const [earCx, earCy, earCz] = earCenter;
+  const [earRx, earRy, earRz] = earRadii;
+
+  let gnx = pnx;
+  let gny = pny;
+  let gnz = pnz;
+  const gnLen = Math.hypot(gnx, gny, gnz);
+  if (gnLen < 1e-5) {
+    gnx = (px - cranCx) / (cranRx * cranRx);
+    gny = (py - cranCy) / (cranRy * cranRy);
+    gnz = (pz - cranCz) / (cranRz * cranRz);
+    const el = Math.hypot(gnx, gny, gnz) || 1;
+    gnx /= el;
+    gny /= el;
+    gnz /= el;
+  } else {
+    gnx /= gnLen;
+    gny /= gnLen;
+    gnz /= gnLen;
+  }
+
+  let targetHub = tiedGatherHubs[0];
+  let partX = noseX;
+  const isBilateralTwinTails = tiedGatherHubs.length >= 2;
+  if (isBilateralTwinTails) {
+    let leftHub = tiedGatherHubs[0];
+    let rightHub = tiedGatherHubs[1];
+    if (leftHub.throatCenter[0] > rightHub.throatCenter[0]) {
+      const tmp = leftHub;
+      leftHub = rightHub;
+      rightHub = tmp;
+    }
+    partX = 0.5 * (leftHub.throatCenter[0] + rightHub.throatCenter[0]);
+    targetHub = px >= partX ? rightHub : leftHub;
+  }
+
+  const [hx, hy, hz] = targetHub.throatCenter;
+
+  // Spherical-shell geodesic tangent from (px, py, pz) to (hx, hy, hz) on the cranial ellipsoid
+  let ux = (px - cranCx) / cranRx;
+  let uy = (py - cranCy) / cranRy;
+  let uz = (pz - cranCz) / cranRz;
+  const uLen = Math.hypot(ux, uy, uz) || 1;
+  ux /= uLen;
+  uy /= uLen;
+  uz /= uLen;
+
+  let vx = (hx - cranCx) / cranRx;
+  let vy = (hy - cranCy) / cranRy;
+  let vz = (hz - cranCz) / cranRz;
+  const vLen = Math.hypot(vx, vy, vz) || 1;
+  vx /= vLen;
+  vy /= vLen;
+  vz /= vLen;
+
+  const uvDot = ux * vx + uy * vy + uz * vz;
+  let gx = (vx - uvDot * ux) * cranRx;
+  let gy = (vy - uvDot * uy) * cranRy;
+  let gz = (vz - uvDot * uz) * cranRz;
+  const gLen = Math.hypot(gx, gy, gz);
+
+  let cx = hx - px;
+  let cy = hy - py;
+  let cz = hz - pz;
+  const cDist = Math.hypot(cx, cy, cz) || 1e-6;
+  cx /= cDist;
+  cy /= cDist;
+  cz /= cDist;
+
+  if (gLen > 1e-5) {
+    gx /= gLen;
+    gy /= gLen;
+    gz /= gLen;
+  } else {
+    gx = cx;
+    gy = cy;
+    gz = cz;
+  }
+
+  // Biological styling-tension stream field (zero pinhole bore funneling):
+  // Broad cranial locks sweep smoothly along the convex skull dome and transition monotonically
+  // into the natural plume departure direction `exitFlowDir` across a wide collection band.
+  const [osx, osy, osz] = targetHub.outSkullDir;
+  const [efx, efy, efz] = targetHub.exitFlowDir ?? [
+    osx * 0.72,
+    osy * 0.25 - 0.58,
+    osz * 0.72,
+  ];
+  const efl = Math.hypot(efx, efy, efz) || 1;
+  const uEx = efx / efl;
+  const uEy = efy / efl;
+  const uEz = efz / efl;
+
+  const rxHub = px - hx;
+  const ryHub = py - hy;
+  const rzHub = pz - hz;
+  const alongOut = rxHub * osx + ryHub * osy + rzHub * osz;
+  const perpX = rxHub - alongOut * osx;
+  const perpY = ryHub - alongOut * osy;
+  const perpZ = rzHub - alongOut * osz;
+  const perpDist = Math.hypot(perpX, perpY, perpZ);
+
+  const broadStreamRadius = Math.max(0.055, targetHub.outerRadius * 2.65);
+  let streamDepartAlpha =
+    smoothstep(-broadStreamRadius * 0.85, targetHub.outerRadius * 0.45, alongOut) *
+    (1 - smoothstep(broadStreamRadius * 0.55, broadStreamRadius * 1.45, perpDist));
+  if (!isBilateralTwinTails && alongOut < 0) {
+    const heightAlign = smoothstep(
+      hy - Math.max(0.022, targetHub.outerRadius * 0.95),
+      hy + Math.max(0.012, targetHub.outerRadius * 0.35),
+      py
+    );
+    streamDepartAlpha *= 0.35 + 0.65 * heightAlign;
+  }
+
+  // Keep broad geodesic skull sweep without collapsing nearby locks to a point sink
+  const broadChordBlend = (1 - smoothstep(0.032, 0.11, cDist)) * 0.32;
+  let safeCx = cx;
+  let safeCy = cy;
+  let safeCz = cz;
+  const chordDotExit = safeCx * uEx + safeCy * uEy + safeCz * uEz;
+  if (chordDotExit < 0.1 && cDist < broadStreamRadius * 1.2) {
+    const fix = 0.1 - chordDotExit;
+    safeCx += uEx * fix;
+    safeCy += uEy * fix;
+    safeCz += uEz * fix;
+    const scl = Math.hypot(safeCx, safeCy, safeCz) || 1;
+    safeCx /= scl;
+    safeCy /= scl;
+    safeCz /= scl;
+  }
+
+  const gatherX = gx * (1 - broadChordBlend) + safeCx * broadChordBlend;
+  const gatherY = gy * (1 - broadChordBlend) + safeCy * broadChordBlend;
+  const gatherZ = gz * (1 - broadChordBlend) + safeCz * broadChordBlend;
+
+  let dirX = gatherX * (1 - streamDepartAlpha) + uEx * streamDepartAlpha;
+  let dirY = gatherY * (1 - streamDepartAlpha) + uEy * streamDepartAlpha;
+  let dirZ = gatherZ * (1 - streamDepartAlpha) + uEz * streamDepartAlpha;
+
+  // On bilateral Twin Tails, soften the V-part angle right at the upper crown midline so coarse zig-zag triangles don't step-split
+  if (isBilateralTwinTails && py > hy + 0.01) {
+    const crownMidProximity =
+      (1 - smoothstep(0.002, 0.022, Math.abs(px - partX))) *
+      smoothstep(hy + 0.01, hy + 0.065, py);
+    if (crownMidProximity > 0.01) {
+      dirZ -= 0.34 * crownMidProximity;
+      dirY -= 0.14 * crownMidProximity;
+    }
+  }
+
+  // Lower-nape & retro-auricular upward styling tension (below plume collection height, posterior to ear canal):
+  // - On Twin Tails: lifts midline & lower-nape hair upward AND outward toward its ipsilateral collected plume.
+  // - On Single Rear Braid: guides behind-ear & lower-nape hair smoothly upward and backward over the mastoid skull into the collected occipital stream.
+  if (pz < earCz + earRz * 0.35 && py < hy + 0.016 && streamDepartAlpha < 0.78) {
+    const postNapeAlpha =
+      (1 - smoothstep(earCz - earRz * 0.1, earCz + earRz * 0.35, pz)) *
+      (1 - smoothstep(hy - 0.018, hy + 0.016, py)) *
+      (1 - streamDepartAlpha);
+    if (postNapeAlpha > 0.01) {
+      if (isBilateralTwinTails) {
+        const outSign = px >= partX ? 1 : -1;
+        dirY += 0.36 * postNapeAlpha;
+        dirX += outSign * 0.28 * postNapeAlpha;
+      } else if (pz > hz + 0.01) {
+        const crestY = hy + Math.max(0.016, targetHub.outerRadius * 0.48);
+        let ax = hx - px;
+        let ay = Math.max(0.018, crestY - py);
+        let az = Math.min(-0.016, hz - pz);
+        const al = Math.hypot(ax, ay, az) || 1;
+        ax /= al;
+        ay /= al;
+        az /= al;
+        const mix = Math.min(0.7, postNapeAlpha * 0.74);
+        dirX = dirX * (1 - mix) + ax * mix;
+        dirY = dirY * (1 - mix) + ay * mix;
+        dirZ = dirZ * (1 - mix) + az * mix;
+      }
+    }
+  }
+
+  // Anterior lateral temple over-the-ear clearance (strictly in front of the ear apex; behind-ear sweeps directly up/back!)
+  const sideSign = px >= noseX ? 1 : -1;
+  const hasSideEar =
+    sideSign >= 0
+      ? (semantics.hasExposedRightEar ?? true)
+      : (semantics.hasExposedLeftEar ?? true);
+  const absDx = Math.abs(px - noseX);
+  if (hasSideEar && pz > earCz - earRz * 0.32 && absDx > cranRx * 0.44) {
+    const supraEarApexY =
+      earApexYOverride !== undefined
+        ? earApexYOverride + 0.011
+        : earCy + Math.max(earRy * 1.38, faceUnit * 0.24);
+    const frontEarAlpha =
+      smoothstep(earCz - earRz * 0.32, earCz + earRz * 0.55, pz) *
+      smoothstep(cranRx * 0.44, cranRx * 0.68, absDx) *
+      (1 - smoothstep(supraEarApexY - 0.004, supraEarApexY + 0.036, py));
+    if (frontEarAlpha > 0.01) {
+      const wpX = noseX + sideSign * Math.max(cranRx * 0.72, earCx - earRx * 0.2);
+      const wpY = Math.max(py + 0.008, supraEarApexY);
+      const wpZ = earCz - earRz * 0.62;
+      let wx = wpX - px;
+      let wy = wpY - py;
+      let wz = Math.min(-0.02, wpZ - pz);
+      const wl = Math.hypot(wx, wy, wz) || 1;
+      wx /= wl;
+      wy /= wl;
+      wz /= wl;
+      const wMix = Math.min(0.82, frontEarAlpha * 0.85);
+      dirX = dirX * (1 - wMix) + wx * wMix;
+      dirY = dirY * (1 - wMix) + wy * wMix;
+      dirZ = dirZ * (1 - wMix) + wz * wMix;
+    }
+  }
+
+  // Project onto smooth local cranial surface tangent plane
+  const tangentRelax = 1 - 0.55 * streamDepartAlpha;
+  const dDotN = (dirX * gnx + dirY * gny + dirZ * gnz) * tangentRelax;
+  dirX -= dDotN * gnx;
+  dirY -= dDotN * gny;
+  dirZ -= dDotN * gnz;
+  const dl = Math.hypot(dirX, dirY, dirZ);
+  if (dl > 1e-5) {
+    outDir[outOffset] = dirX / dl;
+    outDir[outOffset + 1] = dirY / dl;
+    outDir[outOffset + 2] = dirZ / dl;
+  } else {
+    outDir[outOffset] = uEx;
+    outDir[outOffset + 1] = uEy;
+    outDir[outOffset + 2] = uEz;
   }
 }
 
@@ -1270,11 +1533,115 @@ export function segmentHairVolume(
       colG /= areaSum;
       colB /= areaSum;
 
-      // Estimate cuff channel axis from adjacent active hair flow above & below the cuff ring
+      // Estimate true 3D cuff bore symmetry axis via area-weighted vertex covariance PCA of `comp`
+      // (a ring/scrunchie/torus/short cylinder has 2 ~equal radial eigenvalues and 1 smaller axial eigenvalue;
+      // a tall sleeve tube has 2 ~equal radial eigenvalues and 1 larger axial eigenvalue), blended gently with local hair flow.
+      let c00 = 0,
+        c01 = 0,
+        c02 = 0,
+        c11 = 0,
+        c12 = 0,
+        c22 = 0;
+      for (let i = 0; i < comp.length; i++) {
+        const s = samples[comp[i]];
+        const w = Math.max(1e-9, s.area) * 0.25;
+        const pts4 = [
+          [s.ax - cx, s.ay - cy, s.az - cz],
+          [s.bx - cx, s.by - cy, s.bz - cz],
+          [s.cx - cx, s.cy - cy, s.cz - cz],
+          [s.px - cx, s.py - cy, s.pz - cz],
+        ];
+        for (let p = 0; p < 4; p++) {
+          const dx = pts4[p][0];
+          const dy = pts4[p][1];
+          const dz = pts4[p][2];
+          c00 += w * dx * dx;
+          c01 += w * dx * dy;
+          c02 += w * dx * dz;
+          c11 += w * dy * dy;
+          c12 += w * dy * dz;
+          c22 += w * dz * dz;
+        }
+      }
+      // 3x3 Jacobi eigendecomposition
+      const A = [
+        [c00, c01, c02],
+        [c01, c11, c12],
+        [c02, c12, c22],
+      ];
+      const V = [
+        [1, 0, 0],
+        [0, 1, 0],
+        [0, 0, 1],
+      ];
+      for (let iter = 0; iter < 14; iter++) {
+        let p = 0,
+          q = 1;
+        let maxOff = Math.abs(A[0][1]);
+        if (Math.abs(A[0][2]) > maxOff) {
+          maxOff = Math.abs(A[0][2]);
+          p = 0;
+          q = 2;
+        }
+        if (Math.abs(A[1][2]) > maxOff) {
+          maxOff = Math.abs(A[1][2]);
+          p = 1;
+          q = 2;
+        }
+        if (maxOff < 1e-13) break;
+        const app = A[p][p];
+        const aqq = A[q][q];
+        const apq = A[p][q];
+        const tau = (aqq - app) / (2 * apq);
+        const t =
+          tau >= 0
+            ? 1 / (tau + Math.hypot(1, tau))
+            : -1 / (-tau + Math.hypot(1, tau));
+        const cs = 1 / Math.hypot(1, t);
+        const sn = t * cs;
+        A[p][p] = app - t * apq;
+        A[q][q] = aqq + t * apq;
+        A[p][q] = 0;
+        A[q][p] = 0;
+        const r = 3 - p - q;
+        const apr = A[p][r];
+        const aqr = A[q][r];
+        A[p][r] = cs * apr - sn * aqr;
+        A[r][p] = A[p][r];
+        A[q][r] = sn * apr + cs * aqr;
+        A[r][q] = A[q][r];
+        for (let k = 0; k < 3; k++) {
+          const vkp = V[k][p];
+          const vkq = V[k][q];
+          V[k][p] = cs * vkp - sn * vkq;
+          V[k][q] = sn * vkp + cs * vkq;
+        }
+      }
+      const eigOrder = [0, 1, 2].sort((i, j) => A[i][i] - A[j][j]);
+      const eMin = eigOrder[0];
+      const eMid = eigOrder[1];
+      const eMax = eigOrder[2];
+      // Pick unique non-degenerate revolution symmetry axis (`eMin` for rings/scrunchies/short cylinders; `eMax` for tall tubes)
+      const symCol =
+        A[eMid][eMid] - A[eMin][eMin] >= A[eMax][eMax] - A[eMid][eMid]
+          ? eMin
+          : eMax;
+      let pcaX = V[0][symCol];
+      let pcaY = V[1][symCol];
+      let pcaZ = V[2][symCol];
+
+      const isLateralSideCuff = Math.abs(cx - noseX) > cranRx * 0.36;
+      const latOutSign = cx >= noseX ? 1 : -1;
+      if (isLateralSideCuff ? pcaX * latOutSign < 0 : pcaY > 0) {
+        pcaX = -pcaX;
+        pcaY = -pcaY;
+        pcaZ = -pcaZ;
+      }
+
       const searchR = Math.max(0.045, (maxY - minY) * 1.8);
       const searchRSq = searchR * searchR;
       let axSum = 0,
-        aySum = -0.35,
+        aySum = 0,
         azSum = 0;
       for (let h = 0; h < totalTriangles; h++) {
         if (triangleZoneIds[h] !== 0) continue;
@@ -1287,7 +1654,7 @@ export function segmentHairVolume(
         let fx = sh.fgx;
         let fy = sh.fgy;
         let fz = sh.fgz;
-        if (fy > 0) {
+        if (fx * pcaX + fy * pcaY + fz * pcaZ < 0) {
           fx = -fx;
           fy = -fy;
           fz = -fz;
@@ -1296,19 +1663,46 @@ export function segmentHairVolume(
         aySum += fy * sh.area;
         azSum += fz * sh.area;
       }
-      const axLen = Math.hypot(axSum, aySum, azSum) || 1;
-      let axisX = axSum / axLen;
-      let axisY = aySum / axLen;
-      let axisZ = azSum / axLen;
-      if (axisY > 0) {
+      const flowLen = Math.hypot(axSum, aySum, azSum);
+      let axisX = pcaX;
+      let axisY = pcaY;
+      let axisZ = pcaZ;
+      if (flowLen > 1e-6) {
+        axisX = pcaX * 0.88 + (axSum / flowLen) * 0.12;
+        axisY = pcaY * 0.88 + (aySum / flowLen) * 0.12;
+        axisZ = pcaZ * 0.88 + (azSum / flowLen) * 0.12;
+        const al = Math.hypot(axisX, axisY, axisZ) || 1;
+        axisX /= al;
+        axisY /= al;
+        axisZ /= al;
+      }
+      if (isLateralSideCuff ? axisX * latOutSign < 0 : axisY > 0) {
         axisX = -axisX;
         axisY = -axisY;
         axisZ = -axisZ;
       }
 
       const perpRadii: number[] = [];
+      const nonCapWallRadii: number[] = [];
+      let minAxCuff = Infinity;
+      let maxAxCuff = -Infinity;
       for (let i = 0; i < comp.length; i++) {
         const s = samples[comp[i]];
+        const cAlong =
+          (s.px - cx) * axisX + (s.py - cy) * axisY + (s.pz - cz) * axisZ;
+        if (cAlong < minAxCuff) minAxCuff = cAlong;
+        if (cAlong > maxAxCuff) maxAxCuff = cAlong;
+      }
+      const axSpanCuff = Math.max(1e-4, maxAxCuff - minAxCuff);
+      for (let i = 0; i < comp.length; i++) {
+        const s = samples[comp[i]];
+        const nDotAx = Math.abs(s.nx * axisX + s.ny * axisY + s.nz * axisZ);
+        const triAlong =
+          (s.px - cx) * axisX + (s.py - cy) * axisY + (s.pz - cz) * axisZ;
+        const isCapTri =
+          nDotAx >= 0.78 &&
+          (triAlong <= minAxCuff + axSpanCuff * 0.14 ||
+            triAlong >= maxAxCuff - axSpanCuff * 0.14);
         const pts3 = [
           [s.ax, s.ay, s.az],
           [s.bx, s.by, s.bz],
@@ -1323,20 +1717,26 @@ export function segmentHairVolume(
           const rx = vx - along * axisX;
           const ry = vy - along * axisY;
           const rz = vz - along * axisZ;
-          perpRadii.push(Math.hypot(rx, ry, rz));
+          const r = Math.hypot(rx, ry, rz);
+          perpRadii.push(r);
+          if (!isCapTri && r > 1e-4) {
+            nonCapWallRadii.push(r);
+          }
         }
       }
       perpRadii.sort((a, b) => a - b);
+      nonCapWallRadii.sort((a, b) => a - b);
       const outerRadius = Math.max(
         0.008,
-        perpRadii[Math.min(perpRadii.length - 1, Math.floor(perpRadii.length * 0.9))] ?? 0.02
+        perpRadii[Math.min(perpRadii.length - 1, Math.floor(perpRadii.length * 0.92))] ?? 0.02
       );
-      const p15Radius =
-        perpRadii[Math.floor(perpRadii.length * 0.15)] ?? outerRadius * 0.65;
-      const innerRadius = THREE.MathUtils.clamp(
-        Math.min(p15Radius * 0.92, outerRadius * 0.74),
-        0.0045,
-        outerRadius * 0.84
+      const measuredWallInner =
+        nonCapWallRadii.length > 0
+          ? nonCapWallRadii[Math.floor(nonCapWallRadii.length * 0.12)]
+          : outerRadius;
+      const innerRadius = Math.min(
+        outerRadius * 0.95,
+        Math.max(0.0045, measuredWallInner)
       );
 
       rawCuffs.push({
@@ -1360,48 +1760,61 @@ export function segmentHairVolume(
     // Reclaim UV-bleed seam rings around detected rigid cuffs: on 4K UV-textured Tripo GLBs,
     // bilinear/mip mixing between chestnut brown hair (high R, mid G) and cyan cuffs (high G, high B)
     // yields green-dominant seam texels (`G > max(R, B)`) that get miskeyed as `triangleZoneIds[t] = -1` (mannequin skin)!
+    // Strictly require welded-mesh adjacency (`adjAcc >= 1` across up to 2 seam rings) so a separate
+    // underlying head/cranium skin mesh underneath the hair cap is NEVER misclassified as an accessory!
     if (cuffAnchors.length > 0) {
-      for (let t = 0; t < totalTriangles; t++) {
-        if (triangleZoneIds[t] !== -1) continue;
-        if (manualOverrides && manualOverrides[t] !== -1) continue;
-        const s = samples[t];
-        const adjAcc =
-          accVertFlag[triWeldedIndices[t * 3]] +
-          accVertFlag[triWeldedIndices[t * 3 + 1]] +
-          accVertFlag[triWeldedIndices[t * 3 + 2]];
-        let inCuffSeam = false;
-        for (let ci = 0; ci < cuffAnchors.length; ci++) {
-          const cuff = cuffAnchors[ci];
-          const seamPadY = Math.max(0.018, (cuff.maxY - cuff.minY) * 0.65);
-          if (s.py < cuff.minY - seamPadY || s.py > cuff.maxY + seamPadY) {
-            continue;
+      const seamVertFlag = new Uint8Array(accVertFlag);
+      for (let ringPass = 0; ringPass < 2; ringPass++) {
+        let addedInPass = false;
+        for (let t = 0; t < totalTriangles; t++) {
+          if (triangleZoneIds[t] !== -1) continue;
+          if (manualOverrides && manualOverrides[t] !== -1) continue;
+          const adjAcc =
+            seamVertFlag[triWeldedIndices[t * 3]] +
+            seamVertFlag[triWeldedIndices[t * 3 + 1]] +
+            seamVertFlag[triWeldedIndices[t * 3 + 2]];
+          if (adjAcc < 1) continue;
+          const s = samples[t];
+          let inCuffSeam = false;
+          for (let ci = 0; ci < cuffAnchors.length; ci++) {
+            const cuff = cuffAnchors[ci];
+            const seamPadY = Math.max(
+              faceUnit * 0.036,
+              (cuff.maxY - cuff.minY) * 0.65
+            );
+            if (s.py < cuff.minY - seamPadY || s.py > cuff.maxY + seamPadY) {
+              continue;
+            }
+            const rcx = s.px - cuff.center[0];
+            const rcy = s.py - cuff.center[1];
+            const rcz = s.pz - cuff.center[2];
+            const axProj =
+              rcx * cuff.axis[0] + rcy * cuff.axis[1] + rcz * cuff.axis[2];
+            const halfSpan =
+              Math.max(faceUnit * 0.02, (cuff.maxY - cuff.minY) * 0.78) +
+              seamPadY;
+            if (Math.abs(axProj) > halfSpan) continue;
+            const radX = rcx - axProj * cuff.axis[0];
+            const radY = rcy - axProj * cuff.axis[1];
+            const radZ = rcz - axProj * cuff.axis[2];
+            const radDist = Math.hypot(radX, radY, radZ);
+            if (radDist <= cuff.outerRadius * 1.75 + faceUnit * 0.03) {
+              inCuffSeam = true;
+              break;
+            }
           }
-          const rcx = s.px - cuff.center[0];
-          const rcy = s.py - cuff.center[1];
-          const rcz = s.pz - cuff.center[2];
-          const axProj =
-            rcx * cuff.axis[0] + rcy * cuff.axis[1] + rcz * cuff.axis[2];
-          const halfSpan =
-            Math.max(0.01, (cuff.maxY - cuff.minY) * 0.78) + seamPadY;
-          if (Math.abs(axProj) > halfSpan) continue;
-          const radX = rcx - axProj * cuff.axis[0];
-          const radY = rcy - axProj * cuff.axis[1];
-          const radZ = rcz - axProj * cuff.axis[2];
-          const radDist = Math.hypot(radX, radY, radZ);
-          if (
-            radDist <= cuff.outerRadius * 1.48 + 0.014 ||
-            (adjAcc >= 1 && radDist <= cuff.outerRadius * 1.85 + 0.02)
-          ) {
-            inCuffSeam = true;
-            break;
+          if (inCuffSeam) {
+            accessoryTriangleMask[t] = 1;
+            triangleZoneIds[t] = -2;
+            activeMask[t] = 0;
+            seamVertFlag[triWeldedIndices[t * 3]] = 1;
+            seamVertFlag[triWeldedIndices[t * 3 + 1]] = 1;
+            seamVertFlag[triWeldedIndices[t * 3 + 2]] = 1;
+            modifiedAccessory = true;
+            addedInPass = true;
           }
         }
-        if (inCuffSeam) {
-          accessoryTriangleMask[t] = 1;
-          triangleZoneIds[t] = -2;
-          activeMask[t] = 0;
-          modifiedAccessory = true;
-        }
+        if (!addedInPass) break;
       }
     }
 
@@ -2130,7 +2543,6 @@ export function segmentHairVolume(
   // cranial/neck dermis by open exterior air (e.g. posterior hanging braid above OR below chinY,
   // free brush tail below lower cuff, or anterior free face-framing tendrils).
   const detachedHairMask = new Uint8Array(totalTriangles);
-  const upperGatherCuff = cuffAnchors.length > 0 ? cuffAnchors[0] : null;
   const detSkinTris: number[] = [];
   let skinMinY = Infinity;
   for (let t = 0; t < totalTriangles; t++) {
@@ -2147,8 +2559,11 @@ export function segmentHairVolume(
     }
   }
 
-  const hasSkinOrCuffDomain = detSkinTris.length > 0 || cuffAnchors.length > 0;
-  if (hasSkinOrCuffDomain) {
+  // Accessory-independent geometric detachment (`detachedHairMask`):
+  // Clips and ties (`cuffAnchors`) are completely ignored during initial hair domain analysis.
+  // Free-hanging tails & braids are identified purely from 3D hair-vs-skin open-air separation and extra-cranial plume geometry.
+  const sampleSkinDist = new Float32Array(totalTriangles).fill(Infinity);
+  if (detSkinTris.length > 0) {
     const DET_SKIN_BUCKETS = 2048;
     const DET_SKIN_MASK = DET_SKIN_BUCKETS - 1;
     const detSkinCell = Math.max(0.036, faceUnit * 0.14);
@@ -2189,99 +2604,87 @@ export function segmentHairVolume(
         continue;
       }
 
-      // 2. Hair below an explicit posterior rigid gather cuff
-      if (
-        upperGatherCuff &&
-        upperGatherCuff.center[2] < cranCz - cranRz * 0.12 &&
-        s.pz < cranCz - cranRz * 0.1 &&
-        s.py <=
-          upperGatherCuff.minY +
-            (upperGatherCuff.maxY - upperGatherCuff.minY) * 0.35
-      ) {
-        detachedHairMask[t] = 1;
-        continue;
-      }
-
       // Upper cranial crown/top dome above upper ear level is always attached cranial hair
-      if (s.py >= earCy + earRy * 0.62) {
+      if (s.py >= earCy + earRy * 0.68) {
         continue;
       }
 
-      // 3. Query nearest actual head/neck skin triangle point and test for an exterior open-air gap
-      if (detSkinTris.length > 0) {
-        const gx = Math.floor(s.px / detSkinCell);
-        const gy = Math.floor(s.py / detSkinCell);
-        const gz = Math.floor(s.pz / detSkinCell);
-        let bestSkinD2 = Infinity;
-        let bestSkinX = cranCx;
-        let bestSkinY = THREE.MathUtils.clamp(s.py, chinY, cranCy);
-        let bestSkinZ = cranCz;
+      // 2. Query nearest actual head/neck skin triangle point and test for an exterior open-air gap
+      const gx = Math.floor(s.px / detSkinCell);
+      const gy = Math.floor(s.py / detSkinCell);
+      const gz = Math.floor(s.pz / detSkinCell);
+      let bestSkinD2 = Infinity;
+      let bestSkinX = cranCx;
+      let bestSkinY = THREE.MathUtils.clamp(s.py, chinY, cranCy);
+      let bestSkinZ = cranCz;
 
-        for (let r = 1; r <= 3; r++) {
-          for (let dz = -r; dz <= r; dz++) {
-            for (let dy = -r; dy <= r; dy++) {
-              for (let dx = -r; dx <= r; dx++) {
-                if (
-                  r > 1 &&
-                  Math.abs(dx) < r &&
-                  Math.abs(dy) < r &&
-                  Math.abs(dz) < r
-                ) {
-                  continue;
+      for (let r = 1; r <= 3; r++) {
+        for (let dz = -r; dz <= r; dz++) {
+          for (let dy = -r; dy <= r; dy++) {
+            for (let dx = -r; dx <= r; dx++) {
+              if (
+                r > 1 &&
+                Math.abs(dx) < r &&
+                Math.abs(dy) < r &&
+                Math.abs(dz) < r
+              ) {
+                continue;
+              }
+              let si = detSkinHead[hashDetSkin(gx + dx, gy + dy, gz + dz)];
+              while (si !== -1) {
+                const st = samples[detSkinTris[si]];
+                const ddx = s.px - st.px;
+                const ddy = s.py - st.py;
+                const ddz = s.pz - st.pz;
+                const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
+                if (d2 < bestSkinD2) {
+                  bestSkinD2 = d2;
+                  bestSkinX = st.px;
+                  bestSkinY = st.py;
+                  bestSkinZ = st.pz;
                 }
-                let si = detSkinHead[hashDetSkin(gx + dx, gy + dy, gz + dz)];
-                while (si !== -1) {
-                  const st = samples[detSkinTris[si]];
-                  const ddx = s.px - st.px;
-                  const ddy = s.py - st.py;
-                  const ddz = s.pz - st.pz;
-                  const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
-                  if (d2 < bestSkinD2) {
-                    bestSkinD2 = d2;
-                    bestSkinX = st.px;
-                    bestSkinY = st.py;
-                    bestSkinZ = st.pz;
-                  }
-                  si = detSkinNext[si];
-                }
+                si = detSkinNext[si];
               }
             }
           }
-          if (bestSkinD2 < minDetachedSkinDistSq || (r >= 2 && Number.isFinite(bestSkinD2))) {
-            break;
+        }
+        if (bestSkinD2 < minDetachedSkinDistSq || (r >= 2 && Number.isFinite(bestSkinD2))) {
+          break;
+        }
+      }
+
+      if (!Number.isFinite(bestSkinD2)) {
+        for (let si = 0; si < detSkinTris.length; si += 3) {
+          const st = samples[detSkinTris[si]];
+          const ddx = s.px - st.px;
+          const ddy = s.py - st.py;
+          const ddz = s.pz - st.pz;
+          const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
+          if (d2 < bestSkinD2) {
+            bestSkinD2 = d2;
+            bestSkinX = st.px;
+            bestSkinY = st.py;
+            bestSkinZ = st.pz;
           }
         }
+      }
 
-        if (!Number.isFinite(bestSkinD2)) {
-          for (let si = 0; si < detSkinTris.length; si += 3) {
-            const st = samples[detSkinTris[si]];
-            const ddx = s.px - st.px;
-            const ddy = s.py - st.py;
-            const ddz = s.pz - st.pz;
-            const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
-            if (d2 < bestSkinD2) {
-              bestSkinD2 = d2;
-              bestSkinX = st.px;
-              bestSkinY = st.py;
-              bestSkinZ = st.pz;
-            }
-          }
-        }
+      const skinD = Math.sqrt(bestSkinD2);
+      sampleSkinDist[t] = skinD;
 
-        if (
-          bestSkinD2 > minDetachedSkinDistSq &&
-          isEmptyExteriorAirBetween(
-            s.px,
-            s.py,
-            s.pz,
-            bestSkinX,
-            bestSkinY,
-            bestSkinZ,
-            minDetachedAirRun
-          )
-        ) {
-          detachedHairMask[t] = 1;
-        }
+      if (
+        bestSkinD2 > minDetachedSkinDistSq &&
+        isEmptyExteriorAirBetween(
+          s.px,
+          s.py,
+          s.pz,
+          bestSkinX,
+          bestSkinY,
+          bestSkinZ,
+          minDetachedAirRun
+        )
+      ) {
+        detachedHairMask[t] = 1;
       }
     }
   }
@@ -2325,6 +2728,543 @@ export function segmentHairVolume(
       }
     }
     detachedHairMask.set(cleanedDet);
+  }
+
+  const estimateHubExitFlowDir = (
+    cx: number,
+    cy: number,
+    cz: number,
+    ox: number,
+    oy: number,
+    oz: number,
+    outerR: number,
+    side: 'left' | 'right' | 'rear'
+  ): [number, number, number] => {
+    const probeMinR = Math.max(0.006, outerR * 0.35);
+    const probeMaxR = Math.max(0.065, outerR * 3.4);
+    let sumW = 0;
+    let dxSum = 0;
+    let dySum = 0;
+    let dzSum = 0;
+    for (let i = 0; i < N; i++) {
+      if (rawGroupList[i] !== 0) continue;
+      const t = activeSampleIndices[i];
+      if (detachedHairMask[t] !== 1) continue;
+      const s = samples[t];
+      const rx = s.px - cx;
+      const ry = s.py - cy;
+      const rz = s.pz - cz;
+      const dist = Math.hypot(rx, ry, rz);
+      if (dist < probeMinR || dist > probeMaxR) continue;
+      const along = rx * ox + ry * oy + rz * oz;
+      if (side === 'rear' && ry > outerR * 0.4 && along < outerR * 0.2) continue;
+      if (side !== 'rear' && along < -outerR * 0.15) continue;
+      const w = s.area / Math.max(0.008, dist);
+      sumW += w;
+      dxSum += (rx / dist) * w;
+      dySum += (ry / dist) * w;
+      dzSum += (rz / dist) * w;
+    }
+    let ex = sumW > 1e-9 ? dxSum / sumW : ox * 0.72;
+    let ey = sumW > 1e-9 ? dySum / sumW : side === 'rear' ? -0.78 : oy * 0.35 - 0.32;
+    let ez = sumW > 1e-9 ? dzSum / sumW : oz * 0.72;
+    if (side === 'rear') {
+      ey = Math.min(ey, -0.35);
+    }
+    const el = Math.hypot(ex, ey, ez) || 1;
+    return [ex / el, ey / el, ez / el];
+  };
+
+  // Detect Styled Collected Plumes (`tiedGatherHubs`) 100% from 3D Hair Plume Geometry (ignoring clips & ties!):
+  // - Case A: Bilateral Twin Tails (two lateral detached plumes + empty posterior neck corridor) -> 2 hubs ('left', 'right')
+  // - Case B: Single Converged Rear Braid / Ponytail (narrow medial posterior detached column vs wide scalp) -> 1 hub ('rear')
+  // - Case C: Untied loose / draped / short hair -> 0 hubs
+  const tiedGatherHubs: TiedGatherHub[] = [];
+  {
+    let totalHeadArea = 0;
+    let leftDetArea = 0;
+    let rightDetArea = 0;
+    let centerRearDetArea = 0;
+    let wideRearFlankDetArea = 0;
+    const scalpXs: number[] = [];
+    const rearDetXs: number[] = [];
+
+    for (let i = 0; i < N; i++) {
+      if (rawGroupList[i] !== 0) continue;
+      const t = activeSampleIndices[i];
+      const s = samples[t];
+      totalHeadArea += s.area;
+      if (detachedHairMask[t] === 0 && s.py >= earCy - earRy * 0.4) {
+        scalpXs.push(s.px);
+      }
+      if (detachedHairMask[t] === 1 && s.py < earCy + earRy * 0.52) {
+        const relX = s.px - noseX;
+        if (relX < -cranRx * 0.48) leftDetArea += s.area;
+        else if (relX > cranRx * 0.48) rightDetArea += s.area;
+
+        if (
+          Math.abs(relX) <= cranRx * 0.44 &&
+          s.pz < cranCz - cranRz * 0.16 &&
+          s.py < chinY + faceUnit * 0.16
+        ) {
+          centerRearDetArea += s.area;
+        }
+        if (
+          Math.abs(relX) > cranRx * 0.48 &&
+          s.pz < cranCz - cranRz * 0.05 &&
+          s.py < chinY + faceUnit * 0.06
+        ) {
+          wideRearFlankDetArea += s.area;
+        }
+        if (s.pz < cranCz - cranRz * 0.12 && s.py < chinY + faceUnit * 0.08) {
+          rearDetXs.push(s.px);
+        }
+      }
+    }
+
+    const minTailSideArea = Math.max(1e-5, totalHeadArea * 0.042);
+    const isBilateralPlumes =
+      leftDetArea >= minTailSideArea &&
+      rightDetArea >= minTailSideArea &&
+      Math.min(leftDetArea, rightDetArea) >=
+        Math.max(leftDetArea, rightDetArea) * 0.36 &&
+      centerRearDetArea <= (leftDetArea + rightDetArea) * 0.065;
+
+    let isSingleConvergedRearPlume = false;
+    if (
+      !isBilateralPlumes &&
+      centerRearDetArea >= Math.max(1e-5, totalHeadArea * 0.036) &&
+      rearDetXs.length >= 16 &&
+      scalpXs.length >= 24
+    ) {
+      rearDetXs.sort((a, b) => a - b);
+      scalpXs.sort((a, b) => a - b);
+      const detSpan80 =
+        rearDetXs[Math.floor((rearDetXs.length - 1) * 0.9)] -
+        rearDetXs[Math.floor((rearDetXs.length - 1) * 0.1)];
+      const scalpSpan80 =
+        scalpXs[Math.floor((scalpXs.length - 1) * 0.9)] -
+        scalpXs[Math.floor((scalpXs.length - 1) * 0.1)];
+      if (
+        detSpan80 <= cranRx * 1.04 &&
+        scalpSpan80 / Math.max(1e-4, detSpan80) >= 1.55 &&
+        wideRearFlankDetArea <= centerRearDetArea * 0.22
+      ) {
+        isSingleConvergedRearPlume = true;
+      }
+    }
+
+    if (isBilateralPlumes) {
+      // Propagate `detachedHairMask = 1` up connected extra-cranial ponytail shoulders outside the actual head skin
+      // (including bridging across any masked non-hair accessory seam gap)
+      const WN_U = weldedPositions.length / 3;
+      const vTouchesDet = new Uint8Array(WN_U);
+      const minShoulderSkinDist = faceUnit * 0.092;
+      const minBridgeSkinDist = faceUnit * 0.11;
+      const maxSeamGap = Math.max(0.04, faceUnit * 0.2);
+
+      for (let pass = 0; pass < 22; pass++) {
+        vTouchesDet.fill(0);
+        let maxLeftDetY = -Infinity;
+        let maxRightDetY = -Infinity;
+        let leftTopX = noseX - cranRx,
+          leftTopZ = cranCz;
+        let rightTopX = noseX + cranRx,
+          rightTopZ = cranCz;
+
+        for (let i = 0; i < N; i++) {
+          if (rawGroupList[i] !== 0) continue;
+          const t = activeSampleIndices[i];
+          if (detachedHairMask[t] === 1) {
+            vTouchesDet[triWeldedIndices[t * 3]] = 1;
+            vTouchesDet[triWeldedIndices[t * 3 + 1]] = 1;
+            vTouchesDet[triWeldedIndices[t * 3 + 2]] = 1;
+            const s = samples[t];
+            if (s.px < noseX - cranRx * 0.36 && s.py > maxLeftDetY) {
+              maxLeftDetY = s.py;
+              leftTopX = s.px;
+              leftTopZ = s.pz;
+            } else if (s.px > noseX + cranRx * 0.36 && s.py > maxRightDetY) {
+              maxRightDetY = s.py;
+              rightTopX = s.px;
+              rightTopZ = s.pz;
+            }
+          }
+        }
+        let added = 0;
+        for (let i = 0; i < N; i++) {
+          if (rawGroupList[i] !== 0) continue;
+          const t = activeSampleIndices[i];
+          if (detachedHairMask[t] === 1 || dermalUnderlayerMask[t] === 1) continue;
+          const s = samples[t];
+          if (
+            Math.abs(s.px - noseX) < cranRx * 0.42 ||
+            s.py > earCy + earRy * 1.15 ||
+            s.pz > cranCz + cranRz * 0.28
+          ) {
+            continue;
+          }
+          const skinD = sampleSkinDist[t];
+          if (Number.isFinite(skinD) && skinD < minShoulderSkinDist) {
+            continue;
+          }
+
+          const touchesTopo =
+            vTouchesDet[triWeldedIndices[t * 3]] ||
+            vTouchesDet[triWeldedIndices[t * 3 + 1]] ||
+            vTouchesDet[triWeldedIndices[t * 3 + 2]];
+          const nearSideApex =
+            (!Number.isFinite(skinD) || skinD >= minBridgeSkinDist) &&
+            (s.px < noseX
+              ? Number.isFinite(maxLeftDetY) &&
+                Math.hypot(s.px - leftTopX, s.py - maxLeftDetY, s.pz - leftTopZ) <= maxSeamGap
+              : Number.isFinite(maxRightDetY) &&
+                Math.hypot(s.px - rightTopX, s.py - maxRightDetY, s.pz - rightTopZ) <= maxSeamGap);
+
+          if (touchesTopo || nearSideApex) {
+            detachedHairMask[t] = 1;
+            added++;
+          }
+        }
+        if (added === 0) break;
+      }
+
+      for (const side of ['left', 'right'] as const) {
+        const sign = side === 'right' ? 1 : -1;
+        // Measure upper apex band of the detached lateral plume
+        let maxDetY = -Infinity;
+        let minDetY = Infinity;
+        for (let i = 0; i < N; i++) {
+          if (rawGroupList[i] !== 0) continue;
+          const t = activeSampleIndices[i];
+          if (detachedHairMask[t] !== 1) continue;
+          const s = samples[t];
+          if (sign * (s.px - noseX) < cranRx * 0.36) continue;
+          if (s.py > maxDetY) maxDetY = s.py;
+          if (s.py < minDetY) minDetY = s.py;
+        }
+        if (!Number.isFinite(maxDetY)) continue;
+
+        const apexBandFloorY =
+          maxDetY - Math.max(faceUnit * 0.085, (maxDetY - minDetY) * 0.1);
+        let detApexArea = 0,
+          ax = 0,
+          ay = 0,
+          az = 0;
+        for (let i = 0; i < N; i++) {
+          if (rawGroupList[i] !== 0) continue;
+          const t = activeSampleIndices[i];
+          if (detachedHairMask[t] !== 1) continue;
+          const s = samples[t];
+          if (sign * (s.px - noseX) < cranRx * 0.36 || s.py < apexBandFloorY) continue;
+          detApexArea += s.area;
+          ax += s.px * s.area;
+          ay += s.py * s.area;
+          az += s.pz * s.area;
+        }
+        if (detApexArea <= 1e-8) continue;
+        ax /= detApexArea;
+        ay /= detApexArea;
+        az /= detApexArea;
+
+        // Measure nearest attached cranial hair departure rim facing this plume apex
+        let attRimArea = 0,
+          rx = 0,
+          ry = 0,
+          rz = 0;
+        const maxRimSearch = Math.max(0.068, faceUnit * 0.24);
+        for (let i = 0; i < N; i++) {
+          if (rawGroupList[i] !== 0) continue;
+          const t = activeSampleIndices[i];
+          if (detachedHairMask[t] !== 0) continue;
+          const s = samples[t];
+          if (sign * (s.px - noseX) < cranRx * 0.25) continue;
+          if (Math.abs(s.py - ay) > faceUnit * 0.18) continue;
+          const d = Math.hypot(s.px - ax, s.py - ay, s.pz - az);
+          if (d <= maxRimSearch) {
+            const w = s.area / Math.max(0.004, d * d);
+            attRimArea += w;
+            rx += s.px * w;
+            ry += s.py * w;
+            rz += s.pz * w;
+          }
+        }
+        if (attRimArea > 1e-8) {
+          rx /= attRimArea;
+          ry /= attRimArea;
+          rz /= attRimArea;
+        } else {
+          rx = ax - sign * faceUnit * 0.06;
+          ry = ay;
+          rz = az;
+        }
+
+        const cx = rx * 0.34 + ax * 0.66;
+        const cy = ry * 0.34 + ay * 0.66;
+        const cz = rz * 0.34 + az * 0.66;
+        let ox = (cx - cranCx) / (cranRx * cranRx);
+        let oy = ((cy - cranCy) * 0.25) / (cranRy * cranRy);
+        let oz = (cz - cranCz) / (cranRz * cranRz);
+        const ol = Math.hypot(ox, oy, oz) || 1;
+        ox /= ol;
+        oy /= ol;
+        oz /= ol;
+
+        // Measure actual plume neck radius from upper apex triangles (scale-invariant!)
+        let radSqSum = 0;
+        for (let i = 0; i < N; i++) {
+          if (rawGroupList[i] !== 0) continue;
+          const t = activeSampleIndices[i];
+          if (detachedHairMask[t] !== 1) continue;
+          const s = samples[t];
+          if (sign * (s.px - noseX) < cranRx * 0.36 || s.py < apexBandFloorY) continue;
+          const dx = s.px - ax;
+          const dy = s.py - ay;
+          const dz = s.pz - az;
+          const along = dx * ox + dy * oy + dz * oz;
+          const pxp = dx - along * ox;
+          const pyp = dy - along * oy;
+          const pzp = dz - along * oz;
+          radSqSum += (pxp * pxp + pyp * pyp + pzp * pzp) * s.area;
+        }
+        const plumeR = THREE.MathUtils.clamp(
+          Math.sqrt(radSqSum / detApexArea) * 1.28,
+          Math.max(0.018, faceUnit * 0.085),
+          Math.max(0.038, faceUnit * 0.24)
+        );
+        const exitFlowDir = estimateHubExitFlowDir(cx, cy, cz, ox, oy, oz, plumeR, side);
+        tiedGatherHubs.push({
+          id: side === 'left' ? 0 : 1,
+          throatCenter: [rx, ry, rz],
+          cuffCenter: [cx, cy, cz],
+          outSkullDir: [ox, oy, oz],
+          exitFlowDir,
+          outerRadius: plumeR,
+          innerRadius: plumeR * 0.85,
+          minY: cy - plumeR * 0.85,
+          maxY: cy + plumeR * 0.85,
+          side,
+        });
+      }
+      if (tiedGatherHubs.length < 2) {
+        tiedGatherHubs.length = 0;
+      }
+    } else if (isSingleConvergedRearPlume) {
+      // Propagate `detachedHairMask = 1` up connected posterior extra-cranial braid/ponytail lobes outside the occipital skull skin
+      const WN_R = weldedPositions.length / 3;
+      const vTouchesDet = new Uint8Array(WN_R);
+      const minShoulderSkinDist = faceUnit * 0.092;
+      const minBridgeSkinDist = faceUnit * 0.11;
+      const maxSeamGap = Math.max(0.04, faceUnit * 0.2);
+
+      for (let pass = 0; pass < 22; pass++) {
+        vTouchesDet.fill(0);
+        let maxRearDetY = -Infinity;
+        let topX = noseX,
+          topZ = cranCz - cranRz;
+        for (let i = 0; i < N; i++) {
+          if (rawGroupList[i] !== 0) continue;
+          const t = activeSampleIndices[i];
+          if (detachedHairMask[t] === 1) {
+            vTouchesDet[triWeldedIndices[t * 3]] = 1;
+            vTouchesDet[triWeldedIndices[t * 3 + 1]] = 1;
+            vTouchesDet[triWeldedIndices[t * 3 + 2]] = 1;
+            const s = samples[t];
+            if (
+              Math.abs(s.px - noseX) <= cranRx * 0.48 &&
+              s.pz < cranCz - cranRz * 0.25 &&
+              s.py > maxRearDetY
+            ) {
+              maxRearDetY = s.py;
+              topX = s.px;
+              topZ = s.pz;
+            }
+          }
+        }
+        let added = 0;
+        for (let i = 0; i < N; i++) {
+          if (rawGroupList[i] !== 0) continue;
+          const t = activeSampleIndices[i];
+          if (detachedHairMask[t] === 1 || dermalUnderlayerMask[t] === 1) continue;
+          const s = samples[t];
+          if (
+            Math.abs(s.px - noseX) > cranRx * 0.5 ||
+            s.pz > cranCz - cranRz * 0.35 ||
+            s.py > earCy + earRy * 0.92
+          ) {
+            continue;
+          }
+          const skinD = sampleSkinDist[t];
+          if (Number.isFinite(skinD) && skinD < minShoulderSkinDist) {
+            continue;
+          }
+          const touchesTopo =
+            vTouchesDet[triWeldedIndices[t * 3]] ||
+            vTouchesDet[triWeldedIndices[t * 3 + 1]] ||
+            vTouchesDet[triWeldedIndices[t * 3 + 2]];
+          const nearApex =
+            (!Number.isFinite(skinD) || skinD >= minBridgeSkinDist) &&
+            Number.isFinite(maxRearDetY) &&
+            Math.hypot(s.px - topX, s.py - maxRearDetY, s.pz - topZ) <= maxSeamGap;
+          if (touchesTopo || nearApex) {
+            detachedHairMask[t] = 1;
+            added++;
+          }
+        }
+        if (added === 0) break;
+      }
+
+      let maxDetY = -Infinity;
+      let minDetY = Infinity;
+      for (let i = 0; i < N; i++) {
+        if (rawGroupList[i] !== 0) continue;
+        const t = activeSampleIndices[i];
+        if (detachedHairMask[t] !== 1) continue;
+        const s = samples[t];
+        if (Math.abs(s.px - noseX) > cranRx * 0.5 || s.pz > cranCz - cranRz * 0.2) continue;
+        if (s.py > maxDetY) maxDetY = s.py;
+        if (s.py < minDetY) minDetY = s.py;
+      }
+
+      if (Number.isFinite(maxDetY)) {
+        const apexBandFloorY =
+          maxDetY - Math.max(faceUnit * 0.085, (maxDetY - minDetY) * 0.09);
+        let detApexArea = 0,
+          ax = 0,
+          ay = 0,
+          az = 0;
+        for (let i = 0; i < N; i++) {
+          if (rawGroupList[i] !== 0) continue;
+          const t = activeSampleIndices[i];
+          if (detachedHairMask[t] !== 1) continue;
+          const s = samples[t];
+          if (
+            Math.abs(s.px - noseX) > cranRx * 0.5 ||
+            s.pz > cranCz - cranRz * 0.2 ||
+            s.py < apexBandFloorY
+          ) {
+            continue;
+          }
+          detApexArea += s.area;
+          ax += s.px * s.area;
+          ay += s.py * s.area;
+          az += s.pz * s.area;
+        }
+
+        if (detApexArea > 1e-8) {
+          ax /= detApexArea;
+          ay /= detApexArea;
+          az /= detApexArea;
+
+          let attRimArea = 0,
+            rx = 0,
+            ry = 0,
+            rz = 0;
+          const maxRimSearch = Math.max(0.072, faceUnit * 0.24);
+          for (let i = 0; i < N; i++) {
+            if (rawGroupList[i] !== 0) continue;
+            const t = activeSampleIndices[i];
+            if (detachedHairMask[t] !== 0) continue;
+            const s = samples[t];
+            if (s.pz > cranCz - cranRz * 0.35) continue;
+            if (Math.abs(s.py - ay) > faceUnit * 0.16) continue;
+            const d = Math.hypot(s.px - ax, s.py - ay, s.pz - az);
+            if (d <= maxRimSearch) {
+              const w = s.area / Math.max(0.004, d * d);
+              attRimArea += w;
+              rx += s.px * w;
+              ry += s.py * w;
+              rz += s.pz * w;
+            }
+          }
+          if (attRimArea > 1e-8) {
+            rx /= attRimArea;
+            ry /= attRimArea;
+            rz /= attRimArea;
+          } else {
+            rx = ax;
+            ry = ay + faceUnit * 0.02;
+            rz = az + faceUnit * 0.05;
+          }
+
+          const cx = rx * 0.3 + ax * 0.7;
+          const cy = ry * 0.3 + ay * 0.7;
+          const cz = rz * 0.3 + az * 0.7;
+          let ox = (cx - cranCx) / (cranRx * cranRx);
+          let oy = ((cy - cranCy) * 0.25) / (cranRy * cranRy);
+          let oz = (cz - cranCz) / (cranRz * cranRz);
+          const ol = Math.hypot(ox, oy, oz) || 1;
+          ox /= ol;
+          oy /= ol;
+          oz /= ol;
+
+          let radSqSum = 0;
+          for (let i = 0; i < N; i++) {
+            if (rawGroupList[i] !== 0) continue;
+            const t = activeSampleIndices[i];
+            if (detachedHairMask[t] !== 1) continue;
+            const s = samples[t];
+            if (
+              Math.abs(s.px - noseX) > cranRx * 0.5 ||
+              s.pz > cranCz - cranRz * 0.2 ||
+              s.py < apexBandFloorY
+            ) {
+              continue;
+            }
+            const dx = s.px - ax;
+            const dy = s.py - ay;
+            const dz = s.pz - az;
+            const along = dx * ox + dy * oy + dz * oz;
+            const pxp = dx - along * ox;
+            const pyp = dy - along * oy;
+            const pzp = dz - along * oz;
+            radSqSum += (pxp * pxp + pyp * pyp + pzp * pzp) * s.area;
+          }
+          const plumeR = THREE.MathUtils.clamp(
+            Math.sqrt(radSqSum / detApexArea) * 1.3,
+            Math.max(0.018, faceUnit * 0.085),
+            Math.max(0.038, faceUnit * 0.24)
+          );
+          const exitFlowDir = estimateHubExitFlowDir(cx, cy, cz, ox, oy, oz, plumeR, 'rear');
+          tiedGatherHubs.push({
+            id: 0,
+            throatCenter: [rx, ry, rz],
+            cuffCenter: [cx, cy, cz],
+            outSkullDir: [ox, oy, oz],
+            exitFlowDir,
+            outerRadius: plumeR,
+            innerRadius: plumeR * 0.85,
+            minY: cy - plumeR * 0.85,
+            maxY: cy + plumeR * 0.85,
+            side: 'rear',
+          });
+        }
+      }
+    }
+  }
+
+  // On tied hairstyles (`tiedGatherHubs.length > 0`), ensure lower hanging ponytail/braid triangles that brush against
+  // the shoulders or upper back (`s.py < chinY - faceUnit * 0.56` or extra-cranial lateral ponytails `qCran > 1.44`)
+  // are strictly marked `detachedHairMask = 1` so shoulder contact never flips ponytail tips into upward scalp flow!
+  if (tiedGatherHubs.length > 0 && !semantics.isCustomRootPoints) {
+    const minAttachedScalpY = chinY - faceUnit * 0.56;
+    for (let i = 0; i < N; i++) {
+      if (rawGroupList[i] !== 0) continue;
+      const t = activeSampleIndices[i];
+      if (detachedHairMask[t] === 1 || dermalUnderlayerMask[t] === 1) continue;
+      const s = samples[t];
+      const qCran = Math.hypot(
+        (s.px - cranCx) / cranRx,
+        (s.py - cranCy) / cranRy,
+        (s.pz - cranCz) / cranRz
+      );
+      if (
+        s.py < minAttachedScalpY ||
+        (qCran > 1.62 && s.py < chinY - faceUnit * 0.28)
+      ) {
+        detachedHairMask[t] = 1;
+      }
+    }
   }
 
   // Build spatial grid over remaining keyed bare skin to measure hairline seam proximity
@@ -3251,18 +4191,39 @@ export function segmentHairVolume(
       // ZONE 0: CRANIAL SCALP, DERMAL UNDERLAYER & LONG DRAPED LOCKS
       // ==========================================================
       const sideProf = s.px >= noseX ? rightEarProfile : leftEarProfile;
-      evaluateCranialPolarityAt(
-        s.px,
-        s.py,
-        s.pz,
-        s.pnx,
-        s.pny,
-        s.pnz,
-        semantics,
-        cranialPolarityDirections,
-        i * 3,
-        sideProf && sideProf.valid ? sideProf.peakTopY : undefined
-      );
+      const isTiedAttachedScalp =
+        tiedGatherHubs.length > 0 &&
+        detachedHairMask[triIdx] === 0 &&
+        !semantics.isCustomRootPoints;
+
+      if (isTiedAttachedScalp) {
+        evaluateTiedScalpGatherPolarityAt(
+          s.px,
+          s.py,
+          s.pz,
+          s.pnx,
+          s.pny,
+          s.pnz,
+          semantics,
+          tiedGatherHubs,
+          cranialPolarityDirections,
+          i * 3,
+          sideProf && sideProf.valid ? sideProf.peakTopY : undefined
+        );
+      } else {
+        evaluateCranialPolarityAt(
+          s.px,
+          s.py,
+          s.pz,
+          s.pnx,
+          s.pny,
+          s.pnz,
+          semantics,
+          cranialPolarityDirections,
+          i * 3,
+          sideProf && sideProf.valid ? sideProf.peakTopY : undefined
+        );
+      }
       const pcx = cranialPolarityDirections[i * 3];
       const pcy = cranialPolarityDirections[i * 3 + 1];
       const pcz = cranialPolarityDirections[i * 3 + 2];
@@ -3300,7 +4261,7 @@ export function segmentHairVolume(
           s.py < foreheadHairlineY - faceUnit * 0.08;
         const isDrapedLowerLock =
           detachedHairMask[triIdx] === 1 ||
-          s.py < chinY ||
+          (!isTiedAttachedScalp && s.py < chinY) ||
           isAnteriorFreeTendril;
 
         if (detachedHairMask[triIdx] === 1) {
@@ -3343,8 +4304,11 @@ export function segmentHairVolume(
               s.py - coreY,
               s.pz - coreZ
             );
-            const maxDepth =
-              resolvedHairstyle === 'longFemale' ? 0.095 : 0.135;
+            const maxDepth = isTiedAttachedScalp
+              ? 0.022
+              : resolvedHairstyle === 'longFemale'
+                ? 0.095
+                : 0.135;
             const clampedDepth = Math.min(maxDepth, dCore);
 
             const dirCoreX = (coreX - s.px) / (dCore || 1);
@@ -3359,12 +4323,15 @@ export function segmentHairVolume(
             inY /= inLen;
             inZ /= inLen;
 
-            const finalDepth = 0.0035 + clampedDepth * seamFactor;
+            const finalDepth =
+              (isTiedAttachedScalp ? 0.0028 : 0.0035) +
+              clampedDepth * seamFactor;
             rx = s.px + inX * finalDepth;
             ry = s.py + inY * finalDepth;
             rz = s.pz + inZ * finalDepth;
           } else {
-            const shallowDepth = 0.004 + 0.0075 * seamFactor;
+            const shallowDepth =
+              (isTiedAttachedScalp ? 0.003 : 0.004) + 0.0075 * seamFactor;
             rx = s.px - s.pnx * shallowDepth;
             ry = s.py - s.pny * shallowDepth;
             rz = s.pz - s.pnz * shallowDepth;
@@ -3425,6 +4392,7 @@ export function segmentHairVolume(
             : 0;
 
         let polarityBlend: number;
+        let uvStreakAssist = earTuckZoneAlpha * 0.34 * templeFill;
         if (
           semantics.isCustomRootPoints &&
           semantics.hairRootPoints.length > 0
@@ -3455,6 +4423,52 @@ export function segmentHairVolume(
             ry = ry * (1 - rootBias) + nearRy * rootBias;
             rz = rz * (1 - rootBias) + nearRz * rootBias;
           }
+        } else if (isTiedAttachedScalp) {
+          // Tied cranial scalp:
+          // - Keep upper crown soft and responsive to sculpted/painted parting ridges (~0.26..0.38)
+          // - Smoothly strengthen tie-ward tension on posterior skull, behind-ear mastoid, lower nape, and tie throat (~0.76..0.88)
+          const refHub =
+            tiedGatherHubs.length >= 2
+              ? s.px >=
+                0.5 *
+                  (tiedGatherHubs[0].throatCenter[0] +
+                    tiedGatherHubs[1].throatCenter[0])
+                ? tiedGatherHubs[1].throatCenter[0] >=
+                  tiedGatherHubs[0].throatCenter[0]
+                  ? tiedGatherHubs[1]
+                  : tiedGatherHubs[0]
+                : tiedGatherHubs[0].throatCenter[0] <=
+                    tiedGatherHubs[1].throatCenter[0]
+                  ? tiedGatherHubs[0]
+                  : tiedGatherHubs[1]
+              : tiedGatherHubs[0];
+          const dHub = Math.hypot(
+            s.px - refHub.throatCenter[0],
+            s.py - refHub.throatCenter[1],
+            s.pz - refHub.throatCenter[2]
+          );
+          const nearThroatAlpha = 1 - smoothstep(0.024, 0.105, dHub);
+          const lowerSweepAlpha =
+            1 -
+            smoothstep(
+              refHub.throatCenter[1] - 0.015,
+              foreheadHairlineY + faceUnit * 0.08,
+              s.py
+            );
+          const posteriorOrBehindEarAlpha =
+            1 - smoothstep(earCz - earRz * 0.25, earCz + earRz * 0.85, s.pz);
+          const isSingleRearGather = tiedGatherHubs.length === 1;
+          const baseCrownPol = isSingleRearGather ? 0.44 : 0.24;
+          polarityBlend = THREE.MathUtils.clamp(
+            baseCrownPol +
+              0.44 * lowerSweepAlpha +
+              0.18 * posteriorOrBehindEarAlpha +
+              0.38 * nearThroatAlpha +
+              0.24 * earTuckZoneAlpha,
+            0.24,
+            0.96
+          );
+          uvStreakAssist = Math.max(uvStreakAssist, 0.42) * (1 - 0.8 * nearThroatAlpha);
         } else if (resolvedHairstyle === 'shortMedium') {
           // Preserve 82% of true 3D sculpted wave ridges on crown & lateral swoops while enforcing behind-ear temple sweep
           // and a localized anterior hairline anti-bangs guard so frontal roots never droop onto the forehead
@@ -3489,7 +4503,6 @@ export function segmentHairVolume(
           );
         }
 
-        const uvStreakAssist = earTuckZoneAlpha * 0.34 * templeFill;
         const surfX = rfx * (1 - uvStreakAssist) + uvx * uvStreakAssist;
         const surfY = rfy * (1 - uvStreakAssist) + uvy * uvStreakAssist;
         const surfZ = rfz * (1 - uvStreakAssist) + uvz * uvStreakAssist;
@@ -3537,15 +4550,17 @@ export function segmentHairVolume(
     cumulativeArea[i] = runningArea;
   }
 
-  // Topological Welded-Vertex Flow Smoothing over Cranial Scalp (`groupId === 0`, `py >= chinY`)
+  // Topological Welded-Vertex Flow Smoothing over Cranial Scalp (`groupId === 0`)
   // Eliminates residual curl-slope reversals while preserving crisp parting discontinuities
   const WN = weldedPositions.length / 3;
+  const minSmoothScalpY =
+    tiedGatherHubs.length > 0 ? chinY - faceUnit * 0.52 : chinY;
   if (WN > 0 && N > 0) {
     const vCounts = new Uint32Array(WN);
     for (let i = 0; i < N; i++) {
       if (sampleGroupIds[i] !== 0) continue;
       const t = activeSampleIndices[i];
-      if (samples[t].py < chinY) continue;
+      if (samples[t].py < minSmoothScalpY) continue;
       vCounts[triWeldedIndices[t * 3]]++;
       vCounts[triWeldedIndices[t * 3 + 1]]++;
       vCounts[triWeldedIndices[t * 3 + 2]]++;
@@ -3558,14 +4573,14 @@ export function segmentHairVolume(
       for (let i = 0; i < N; i++) {
         if (sampleGroupIds[i] !== 0) continue;
         const t = activeSampleIndices[i];
-        if (samples[t].py < chinY) continue;
+        if (samples[t].py < minSmoothScalpY) continue;
         for (let k = 0; k < 3; k++) {
           const w = triWeldedIndices[t * 3 + k];
           vActivePos[vOffsets[w] + vCounts[w]++] = i;
         }
       }
 
-      const smoothPasses = 2;
+      const smoothPasses = tiedGatherHubs.length > 0 ? 3 : 2;
       const scratchFlow = new Float32Array(N * 3);
       for (let pass = 0; pass < smoothPasses; pass++) {
         scratchFlow.set(sampleFlowDirections);
@@ -3573,7 +4588,7 @@ export function segmentHairVolume(
           if (sampleGroupIds[i] !== 0) continue;
           const t = activeSampleIndices[i];
           const s = samples[t];
-          if (s.py < chinY) continue;
+          if (s.py < minSmoothScalpY) continue;
 
           const pcx = cranialPolarityDirections[i * 3];
           const pcy = cranialPolarityDirections[i * 3 + 1];
@@ -3796,7 +4811,9 @@ export function segmentHairVolume(
     templeFill,
     cuffAnchors,
     detachedHairMask,
-    isEmptyExteriorAirBetween
+    isEmptyExteriorAirBetween,
+    tiedGatherHubs,
+    triangleZoneIds
   );
 
   // Build Fast Zero-GC 3D Bare Mannequin Skin & Exposed Ear Pinna Clearance Index
@@ -4267,8 +5284,10 @@ export function segmentHairVolume(
    */
   const buildBaseMannequinGeometry = (options?: {
     includeHairUnderCap?: boolean;
+    includeAccessories?: boolean;
   }): THREE.BufferGeometry => {
     const includeFullHairCap = options?.includeHairUnderCap ?? true;
+    const includeAccessories = options?.includeAccessories ?? true;
 
     const triToActivePos = includeFullHairCap
       ? new Int32Array(totalTriangles).fill(-1)
@@ -4302,8 +5321,10 @@ export function segmentHairVolume(
     };
 
     const shouldEmitTriangle = (t: number): boolean => {
+      if (isRigidAccessoryTriangle(t)) {
+        return includeAccessories;
+      }
       if (
-        isRigidAccessoryTriangle(t) ||
         isSkinSurfaceTriangle(t) ||
         isReconstructedFacialDermisTriangle(t)
       ) {
@@ -4619,6 +5640,7 @@ export function segmentHairVolume(
     accessoryTriangleMask,
     detachedHairMask,
     cuffAnchors,
+    tiedGatherHubs,
     isEmptyExteriorAirBetween,
     isExteriorOpenAirPoint,
     probeLocalHairThickness,

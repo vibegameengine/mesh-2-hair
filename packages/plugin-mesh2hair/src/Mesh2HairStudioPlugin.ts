@@ -15,6 +15,7 @@ import {
   applyBrushSculptDab,
   applyReferenceAlignmentToObject3D,
   applyScissorsCutStroke,
+  buildHairBufferGeometry,
   captureStrandSculptSnapshot,
   computeReferenceToSourceAlignment,
   countActiveStrands,
@@ -29,6 +30,7 @@ import {
   isIdentityGroomExportTransform,
   mapReferencePointToSourceSpace,
   parseHairCardsGlbToThreeGroup,
+  recomputeCloudCurveFrames,
   resolveExportGroupIdList,
   resolveGenerationMethod,
   sanitizeGroomExportTransform,
@@ -225,13 +227,19 @@ class Mesh2HairPluginRuntime
 
   // WebGPU Scene Layers (mounted into rightClipGroup, leftClipGroup, and subjectRoot)
   private hairMesh: THREE.Mesh;
+  private beforeFitHairMesh: THREE.Mesh;
   private hairMaterial: StylizedHairMaterial;
   private mannequinMesh: THREE.Mesh;
+  private beforeFitMannequinMesh: THREE.Mesh;
   private mannequinMaterial: THREE.MeshStandardNodeMaterial;
   private fullMannequinGeo: THREE.BufferGeometry | null = null;
   private faceOnlyMannequinGeo: THREE.BufferGeometry | null = null;
+  private beforeFullMannequinGeo: THREE.BufferGeometry | null = null;
+  private beforeFaceOnlyMannequinGeo: THREE.BufferGeometry | null = null;
   private keyedPreviewGeo: THREE.BufferGeometry | null = null;
   private originalContainer: THREE.Group;
+  private activeCloudUsesUnfitted = false;
+  private beforeSplitGeoStrandsVersion = -1;
 
   // Step 2: 5-Zone Semantic Segmentation Overlay & 3D Brush Cursor
   private semanticZonesMesh: THREE.Mesh;
@@ -547,11 +555,30 @@ class Mesh2HairPluginRuntime
     this.macroLocksGroup.visible = options.initialViewport.showMacroLocks;
     ctx.rightClipGroup.add(this.macroLocksGroup);
 
-    // 2. Original Source Left-Side Layer (inside WebGPU leftClipGroup)
+    // 2. Original Source & Before-Accessory-Fit Left-Side Layers (inside WebGPU leftClipGroup)
     this.originalContainer = new THREE.Group();
     this.originalContainer.name = 'OriginalSourcePreview';
     this.originalContainer.visible = false;
     ctx.leftClipGroup.add(this.originalContainer);
+
+    this.beforeFitHairMesh = new THREE.Mesh(
+      new THREE.BufferGeometry(),
+      this.hairMaterial
+    );
+    this.beforeFitHairMesh.name = 'BeforeAccessoryFitHairMesh';
+    this.beforeFitHairMesh.frustumCulled = false;
+    this.beforeFitHairMesh.visible = false;
+    ctx.leftClipGroup.add(this.beforeFitHairMesh);
+
+    this.beforeFitMannequinMesh = new THREE.Mesh(
+      new THREE.BufferGeometry(),
+      this.mannequinMaterial
+    );
+    this.beforeFitMannequinMesh.name = 'BeforeAccessoryFitMannequinBase';
+    this.beforeFitMannequinMesh.receiveShadow = true;
+    this.beforeFitMannequinMesh.castShadow = !isSoftware;
+    this.beforeFitMannequinMesh.visible = false;
+    ctx.leftClipGroup.add(this.beforeFitMannequinMesh);
 
     // 3. Unclipped Diagnostic Guides, 3D Brush Rings & Root Edit Handles (inside subjectRoot)
     const ringGeo = buildCircleRingGeometry(40);
@@ -807,6 +834,9 @@ class Mesh2HairPluginRuntime
     ) {
       this.simulator.stepGpu(dt, this.physicsConfig, this.hairMaterial);
       this.simulator.applyHeadTransformToObject(this.mannequinMesh);
+      if (this.beforeFitMannequinMesh.visible) {
+        this.simulator.applyHeadTransformToObject(this.beforeFitMannequinMesh);
+      }
       if (this.physicsConfig.showColliders) {
         if (
           !this.simulator.updateColliderWireframeGeometry(
@@ -2897,6 +2927,11 @@ class Mesh2HairPluginRuntime
       groomStrandCounts,
       resolvedGenerationMethod: resolvedMethod,
       macroLockCount: volume.macroLocks.locks.length,
+      measuredAccessoryCount:
+        strands?.measuredAccessories?.length ??
+        volume.cuffAnchors?.length ??
+        0,
+      accessoriesFitted: Boolean(strands?.accessoriesFitted),
       manualStrokeCount: this.manualUndoStack.length,
       overriddenTriangleCount: this.countOverriddenTriangles(),
       hairRootPoints: volume.semantics.hairRootPoints.map((p) => [
@@ -2983,7 +3018,17 @@ class Mesh2HairPluginRuntime
           this.faceOnlyMannequinGeo.dispose();
         }
         this.faceOnlyMannequinGeo =
-          this.pipeline.buildFaceOnlyMannequinGeometry();
+          this.pipeline.buildFaceOnlyMannequinGeometry(true);
+        if (this.beforeFullMannequinGeo) {
+          this.beforeFullMannequinGeo.dispose();
+        }
+        this.beforeFullMannequinGeo =
+          this.pipeline.buildFullMannequinGeometry(false);
+        if (this.beforeFaceOnlyMannequinGeo) {
+          this.beforeFaceOnlyMannequinGeo.dispose();
+        }
+        this.beforeFaceOnlyMannequinGeo =
+          this.pipeline.buildFaceOnlyMannequinGeometry(false);
         if (this.keyedPreviewGeo) {
           this.keyedPreviewGeo.dispose();
         }
@@ -3027,22 +3072,37 @@ class Mesh2HairPluginRuntime
         this.faceOnlyMannequinGeo.dispose();
       }
       this.faceOnlyMannequinGeo =
-        this.pipeline.buildFaceOnlyMannequinGeometry();
+        this.pipeline.buildFaceOnlyMannequinGeometry(true);
+      if (this.beforeFullMannequinGeo) {
+        this.beforeFullMannequinGeo.dispose();
+      }
+      this.beforeFullMannequinGeo =
+        this.pipeline.buildFullMannequinGeometry(false);
+      if (this.beforeFaceOnlyMannequinGeo) {
+        this.beforeFaceOnlyMannequinGeo.dispose();
+      }
+      this.beforeFaceOnlyMannequinGeo =
+        this.pipeline.buildFaceOnlyMannequinGeometry(false);
       if (this.keyedPreviewGeo) {
         this.keyedPreviewGeo.dispose();
       }
       this.keyedPreviewGeo = this.pipeline.buildKeyedPreviewGeometry();
     }
 
+    this.activeCloudUsesUnfitted = out.strands.accessoriesFitted === false;
+    this.beforeSplitGeoStrandsVersion = -1;
     this.exportPreviewStrandsVersion++;
     this.referenceHeadVersion++;
     this.refreshReferenceSummaryFromPipeline();
     this.syncReferenceOverlayVisualTransform();
     this.mannequinMesh.position.set(0, 0, 0);
     this.mannequinMesh.quaternion.identity();
+    this.beforeFitMannequinMesh.position.set(0, 0, 0);
+    this.beforeFitMannequinMesh.quaternion.identity();
     this.simulator.bind(out.strands, out.volume);
     this.simulator.attachGpuSkinning(out.hairGeometry, config.geometry);
     this.simulator.restoreRestGpu(this.hairMaterial, this.mannequinMesh);
+    this.syncAccessoryFitCloudAndGeometries();
 
     updateHairShaderUniforms(
       this.hairMaterial,
@@ -3131,10 +3191,11 @@ class Mesh2HairPluginRuntime
       this.rebuildGrowthZoneGuides();
     }
 
+    this.syncAccessoryFitCloudAndGeometries();
     this.applyDisplayVisibilityAndClipping();
 
     // Sync grid, sun direction, and native WebGPU 50/50 split plane with core StudioViewportEngine
-    const isSplit = this.isHairStep && settings.displayMode === 'split';
+    const isSplit = this.isSplitPlaneActive();
     this.ctx.engine.applyEnvironmentSettings({
       showGrid: settings.showGrid,
       sunAzimuth: settings.sunAzimuth,
@@ -3142,6 +3203,97 @@ class Mesh2HairPluginRuntime
       splitEnabled: isSplit,
       splitPosition: settings.splitPosition,
     });
+    this.emitCurrentStats();
+  }
+
+  private isAccessoryFitSplitActive(): boolean {
+    const strands = this.pipeline.getStrandCloud();
+    const hasMeasuredAcc = (strands?.measuredAccessories?.length ?? 0) > 0;
+    return (
+      this.isHairStep &&
+      hasMeasuredAcc &&
+      !this.hasSculptEdits &&
+      this.viewportSettings.accessoryFitView === 'split' &&
+      this.viewportSettings.displayMode !== 'original' &&
+      this.viewportSettings.displayMode !== 'split' &&
+      !this.isReferenceOverlayVisible() &&
+      !(this.wizardStep === 'export' && this.exportPreview.enabled)
+    );
+  }
+
+  private isSplitPlaneActive(): boolean {
+    if (!this.isHairStep) return false;
+    if (this.isReferenceOverlayVisible()) return false;
+    if (this.wizardStep === 'export' && this.exportPreview.enabled) {
+      return false;
+    }
+    return (
+      this.viewportSettings.displayMode === 'split' ||
+      this.isAccessoryFitSplitActive()
+    );
+  }
+
+  private syncAccessoryFitCloudAndGeometries(): void {
+    const strands = this.pipeline.getStrandCloud();
+    const volume = this.pipeline.getVolume();
+    if (!strands || !volume) return;
+    if (this.hasSculptEdits) return;
+    if (!strands.unfittedPositions || !strands.fittedPositions) return;
+
+    const hasMeasuredAcc = (strands.measuredAccessories?.length ?? 0) > 0;
+    if (!hasMeasuredAcc) return;
+
+    const fitView = this.viewportSettings.accessoryFitView ?? 'after';
+    const wantUnfittedActive =
+      fitView === 'before' && this.viewportSettings.displayMode !== 'split';
+
+    if (wantUnfittedActive !== this.activeCloudUsesUnfitted) {
+      const targetPos = wantUnfittedActive
+        ? strands.unfittedPositions
+        : strands.fittedPositions;
+      recomputeCloudCurveFrames(strands, targetPos);
+      strands.accessoriesFitted = !wantUnfittedActive;
+      this.activeCloudUsesUnfitted = wantUnfittedActive;
+
+      updateHairBufferGeometryFromCloud(
+        this.hairMesh.geometry,
+        strands,
+        this.currentConfig.geometry
+      );
+      this.mannequinMesh.position.set(0, 0, 0);
+      this.mannequinMesh.quaternion.identity();
+      this.beforeFitMannequinMesh.position.set(0, 0, 0);
+      this.beforeFitMannequinMesh.quaternion.identity();
+      this.simulator.bind(strands, volume);
+      this.simulator.attachGpuSkinning(
+        this.hairMesh.geometry,
+        this.currentConfig.geometry
+      );
+      this.simulator.restoreRestGpu(this.hairMaterial, this.mannequinMesh);
+      this.exportPreviewStrandsVersion++;
+      this.exportPreviewGeoKey = '';
+    }
+
+    if (
+      this.isAccessoryFitSplitActive() &&
+      this.beforeSplitGeoStrandsVersion !== this.exportPreviewStrandsVersion
+    ) {
+      const savedPositions = new Float32Array(strands.positions);
+      const savedFitted = strands.accessoriesFitted;
+      recomputeCloudCurveFrames(strands, strands.unfittedPositions);
+      const beforeGeo = buildHairBufferGeometry(
+        strands,
+        this.currentConfig.geometry
+      );
+      this.simulator.attachGpuSkinning(beforeGeo, this.currentConfig.geometry);
+      recomputeCloudCurveFrames(strands, savedPositions);
+      strands.accessoriesFitted = savedFitted;
+
+      const prevBeforeGeo = this.beforeFitHairMesh.geometry;
+      this.beforeFitHairMesh.geometry = beforeGeo;
+      prevBeforeGeo.dispose();
+      this.beforeSplitGeoStrandsVersion = this.exportPreviewStrandsVersion;
+    }
   }
 
   private setNormalizedSceneNodesAttached(attached: boolean): void {
@@ -3157,6 +3309,8 @@ class Mesh2HairPluginRuntime
     ensureParent(this.semanticZonesMesh, this.ctx.rightClipGroup);
     ensureParent(this.macroLocksGroup, this.ctx.rightClipGroup);
     ensureParent(this.originalContainer, this.ctx.leftClipGroup);
+    ensureParent(this.beforeFitHairMesh, this.ctx.leftClipGroup);
+    ensureParent(this.beforeFitMannequinMesh, this.ctx.leftClipGroup);
     ensureParent(this.flowGuidesLines, this.ctx.subjectRoot);
     ensureParent(this.growthZoneLines, this.ctx.subjectRoot);
     ensureParent(this.rootEditGroup, this.ctx.subjectRoot);
@@ -3446,6 +3600,8 @@ class Mesh2HairPluginRuntime
         Boolean(this.keyedPreviewGeo);
 
       this.hairMesh.visible = false;
+      this.beforeFitHairMesh.visible = false;
+      this.beforeFitMannequinMesh.visible = false;
       this.exportPreviewGroup.visible = false;
       this.referenceOverlayGroup.visible = false;
       this.semanticZonesMesh.visible = false;
@@ -3467,6 +3623,8 @@ class Mesh2HairPluginRuntime
       }
     } else if (this.wizardStep === 'semantics') {
       this.hairMesh.visible = false;
+      this.beforeFitHairMesh.visible = false;
+      this.beforeFitMannequinMesh.visible = false;
       this.exportPreviewGroup.visible = false;
       this.referenceOverlayGroup.visible = false;
       this.mannequinMesh.visible = false;
@@ -3492,15 +3650,33 @@ class Mesh2HairPluginRuntime
       const hideAllBaseMesh =
         displayMode === 'hairOnly' ||
         (isConvertedOrSplit && baseMeshVisibility === 'hidden');
+      const showingBeforeOnly =
+        this.activeCloudUsesUnfitted &&
+        (this.viewportSettings.accessoryFitView ?? 'after') === 'before';
+      const activeFaceGeo = showingBeforeOnly
+        ? (this.beforeFaceOnlyMannequinGeo ?? this.faceOnlyMannequinGeo)
+        : this.faceOnlyMannequinGeo;
+      const activeFullGeo = showingBeforeOnly
+        ? (this.beforeFullMannequinGeo ?? this.fullMannequinGeo)
+        : this.fullMannequinGeo;
 
       if (
         isConvertedOrSplit &&
         baseMeshVisibility === 'faceOnly' &&
-        this.faceOnlyMannequinGeo
+        activeFaceGeo
       ) {
-        this.mannequinMesh.geometry = this.faceOnlyMannequinGeo;
-      } else if (this.fullMannequinGeo) {
-        this.mannequinMesh.geometry = this.fullMannequinGeo;
+        this.mannequinMesh.geometry = activeFaceGeo;
+      } else if (activeFullGeo) {
+        this.mannequinMesh.geometry = activeFullGeo;
+      }
+
+      if (
+        baseMeshVisibility === 'faceOnly' &&
+        this.beforeFaceOnlyMannequinGeo
+      ) {
+        this.beforeFitMannequinMesh.geometry = this.beforeFaceOnlyMannequinGeo;
+      } else if (this.beforeFullMannequinGeo) {
+        this.beforeFitMannequinMesh.geometry = this.beforeFullMannequinGeo;
       }
 
       const showingRefOverlay = this.isReferenceOverlayVisible();
@@ -3538,6 +3714,10 @@ class Mesh2HairPluginRuntime
         showingExportPreview &&
         Boolean(this.exportPreview.compareSource) &&
         this.sourceCompareContainer.children.length > 0;
+      const showingAccFitSplit =
+        this.isAccessoryFitSplitActive() &&
+        canShowHair &&
+        !showingExportPreview;
 
       if (showingRefOverlay) {
         this.simulator.restoreRestGpu(this.hairMaterial, this.mannequinMesh);
@@ -3560,7 +3740,11 @@ class Mesh2HairPluginRuntime
           (forceExportStepCleanView
             ? !hideAllBaseMesh
             : isConvertedOrSplit && !hideAllBaseMesh));
+      this.beforeFitHairMesh.visible = showingAccFitSplit;
+      this.beforeFitMannequinMesh.visible =
+        showingAccFitSplit && this.mannequinMesh.visible;
       this.originalContainer.visible =
+        !showingAccFitSplit &&
         !showingRefOverlay &&
         !comparingSource &&
         !hasTargetHead &&
@@ -3607,10 +3791,7 @@ class Mesh2HairPluginRuntime
     this.syncViewportCameraAndFraming(showingExportPreview);
 
     const isSplit =
-      this.isHairStep &&
-      displayMode === 'split' &&
-      !this.isReferenceOverlayVisible() &&
-      !(this.wizardStep === 'export' && this.exportPreview.enabled) &&
+      this.isSplitPlaneActive() &&
       !(showingExportPreview && this.pipeline.getTargetHead() !== null);
     this.ctx.setSplitPlane(isSplit, splitPosition);
   }
@@ -3978,11 +4159,20 @@ class Mesh2HairPluginRuntime
       this.faceOnlyMannequinGeo.dispose();
       this.faceOnlyMannequinGeo = null;
     }
+    if (this.beforeFullMannequinGeo) {
+      this.beforeFullMannequinGeo.dispose();
+      this.beforeFullMannequinGeo = null;
+    }
+    if (this.beforeFaceOnlyMannequinGeo) {
+      this.beforeFaceOnlyMannequinGeo.dispose();
+      this.beforeFaceOnlyMannequinGeo = null;
+    }
     if (this.keyedPreviewGeo) {
       this.keyedPreviewGeo.dispose();
       this.keyedPreviewGeo = null;
     }
     this.hairMesh.geometry.dispose();
+    this.beforeFitHairMesh.geometry.dispose();
     this.disposeActiveHairCardsPreview();
     this.cachedHairCardsBuild = null;
     this.exportPreviewHairMesh.geometry.dispose();

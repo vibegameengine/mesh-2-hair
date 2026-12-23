@@ -17,8 +17,9 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const rootDir = import.meta.dirname;
+          const distDir = path.resolve(rootDir, 'dist');
+          const srcAssets = path.resolve(rootDir, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -28,9 +29,9 @@ export default defineConfig(() => {
     ],
     resolve: {
       alias: {
-        '@vibegameengine/studio-engine': path.resolve(__dirname, 'packages/studio-engine/src'),
-        '@vibegameengine/plugin-mesh2hair': path.resolve(__dirname, 'packages/plugin-mesh2hair/src'),
-        '@': path.resolve(__dirname, '.'),
+        '@vibegameengine/studio-engine': path.resolve(import.meta.dirname, 'packages/studio-engine/src'),
+        '@vibegameengine/plugin-mesh2hair': path.resolve(import.meta.dirname, 'packages/plugin-mesh2hair/src'),
+        '@': path.resolve(import.meta.dirname, '.'),
       },
     },
     server: {

@@ -1491,13 +1491,29 @@ function clusterExportStrandsByLockAndFlow(
     let minTanDot = 1;
     let minNormDot = 1;
     const latVals = new Float32Array(m.length);
+    const alongVals = new Float32Array(m.length);
+    const depthVals = new Float32Array(m.length);
+    const rootAlongVals = new Float32Array(m.length);
+    const tipAlongVals = new Float32Array(m.length);
+    const tDots = new Float32Array(m.length);
     for (let i = 0; i < m.length; i++) {
       const dx = m[i].midPos[0] - mx;
       const dy = m[i].midPos[1] - my;
       const dz = m[i].midPos[2] - mz;
       latVals[i] = dx * bx + dy * by + dz * bz;
+      alongVals[i] = dx * tx + dy * ty + dz * tz;
+      depthVals[i] = dx * nx + dy * ny + dz * nz;
+      const rdx = m[i].rootPos[0] - mx;
+      const rdy = m[i].rootPos[1] - my;
+      const rdz = m[i].rootPos[2] - mz;
+      rootAlongVals[i] = rdx * tx + rdy * ty + rdz * tz;
+      const tdx = m[i].tipPos[0] - mx;
+      const tdy = m[i].tipPos[1] - my;
+      const tdz = m[i].tipPos[2] - mz;
+      tipAlongVals[i] = tdx * tx + tdy * ty + tdz * tz;
       const tDot =
         m[i].midTan[0] * tx + m[i].midTan[1] * ty + m[i].midTan[2] * tz;
+      tDots[i] = tDot;
       const nDot =
         m[i].outNormal[0] * nx +
         m[i].outNormal[1] * ny +
@@ -1507,6 +1523,10 @@ function clusterExportStrandsByLockAndFlow(
     }
 
     const sortedLat = Float32Array.from(latVals).sort();
+    const sortedAlong = Float32Array.from(alongVals).sort();
+    const sortedDepth = Float32Array.from(depthVals).sort();
+    const sortedRootAlong = Float32Array.from(rootAlongVals).sort();
+    const sortedTipAlong = Float32Array.from(tipAlongVals).sort();
     const loIdx = Math.floor((m.length - 1) * 0.08);
     const hiIdx = Math.ceil((m.length - 1) * 0.92);
     const coreSpan = sortedLat[hiIdx] - sortedLat[loIdx];
@@ -1521,24 +1541,116 @@ function clusterExportStrandsByLockAndFlow(
       }
     }
 
+    let maxAlongGap = 0;
+    let maxAlongSplitVal = sortedAlong[m.length >>> 1];
+    for (let i = 0; i < m.length - 1; i++) {
+      const gap = sortedAlong[i + 1] - sortedAlong[i];
+      if (gap > maxAlongGap) {
+        maxAlongGap = gap;
+        maxAlongSplitVal = 0.5 * (sortedAlong[i] + sortedAlong[i + 1]);
+      }
+    }
+
+    let maxDepthGap = 0;
+    let maxDepthSplitVal = sortedDepth[m.length >>> 1];
+    for (let i = 0; i < m.length - 1; i++) {
+      const gap = sortedDepth[i + 1] - sortedDepth[i];
+      if (gap > maxDepthGap) {
+        maxDepthGap = gap;
+        maxDepthSplitVal = 0.5 * (sortedDepth[i] + sortedDepth[i + 1]);
+      }
+    }
+
+    let maxRootGap = 0;
+    let maxRootSplitVal = sortedRootAlong[m.length >>> 1];
+    let maxTipGap = 0;
+    let maxTipSplitVal = sortedTipAlong[m.length >>> 1];
+    for (let i = 0; i < m.length - 1; i++) {
+      const rGap = sortedRootAlong[i + 1] - sortedRootAlong[i];
+      if (rGap > maxRootGap) {
+        maxRootGap = rGap;
+        maxRootSplitVal = 0.5 * (sortedRootAlong[i] + sortedRootAlong[i + 1]);
+      }
+      const tGap = sortedTipAlong[i + 1] - sortedTipAlong[i];
+      if (tGap > maxTipGap) {
+        maxTipGap = tGap;
+        maxTipSplitVal = 0.5 * (sortedTipAlong[i] + sortedTipAlong[i + 1]);
+      }
+    }
+
     const maxCoreWidth = (cl.isShortTier ? 0.95 : 1.55) * gltfUnitsPerCm;
     const hardEmptyGapThresh = (cl.isShortTier ? 2.2 : 3.2) * gltfUnitsPerCm;
+    const hardAlongGapThresh = (cl.isShortTier ? 3.2 : 7.5) * gltfUnitsPerCm;
+    const hardEndGapThresh = (cl.isShortTier ? 4.2 : 8.5) * gltfUnitsPerCm;
+    const hardSafetyCap = Math.max(
+      maxWidthSplitBudget + 16,
+      Math.round(targetCardCount * 1.65)
+    );
     const currentTotal = finalClusters.length + queue.length + 1;
-    const mustSplitCrossHeadGap = maxLatGap > hardEmptyGapThresh;
+    const mustSplitLatGap = maxLatGap > hardEmptyGapThresh;
+    const mustSplitDepthGap = maxDepthGap > hardEmptyGapThresh;
+    const mustSplitAlongGap = maxAlongGap > hardAlongGapThresh;
+    const mustSplitRootGap = maxRootGap > hardEndGapThresh;
+    const mustSplitTipGap = maxTipGap > hardEndGapThresh;
+    const mustSplitOpposingHemisphere =
+      minNormDot < -0.52 ||
+      minTanDot < -0.32 ||
+      ((minNormDot < -0.45 || minTanDot < -0.2) &&
+        currentTotal < hardSafetyCap);
     const shouldSplitSubLock =
       currentTotal < maxWidthSplitBudget &&
       (coreSpan > maxCoreWidth || minTanDot < 0.1 || minNormDot < -0.35);
 
-    if (!mustSplitCrossHeadGap && !shouldSplitSubLock) {
+    if (
+      !mustSplitLatGap &&
+      !mustSplitDepthGap &&
+      !mustSplitAlongGap &&
+      !mustSplitRootGap &&
+      !mustSplitTipGap &&
+      !mustSplitOpposingHemisphere &&
+      !shouldSplitSubLock
+    ) {
       finalClusters.push(cl);
       continue;
     }
 
     const left: ExportSpaceStrandRecord[] = [];
     const right: ExportSpaceStrandRecord[] = [];
-    if (mustSplitCrossHeadGap) {
+    if (mustSplitLatGap) {
       for (let i = 0; i < m.length; i++) {
         if (latVals[i] <= maxGapSplitVal && left.length < m.length - 1) {
+          left.push(m[i]);
+        } else {
+          right.push(m[i]);
+        }
+      }
+    } else if (mustSplitDepthGap) {
+      for (let i = 0; i < m.length; i++) {
+        if (depthVals[i] <= maxDepthSplitVal && left.length < m.length - 1) {
+          left.push(m[i]);
+        } else {
+          right.push(m[i]);
+        }
+      }
+    } else if (mustSplitAlongGap) {
+      for (let i = 0; i < m.length; i++) {
+        if (alongVals[i] <= maxAlongSplitVal && left.length < m.length - 1) {
+          left.push(m[i]);
+        } else {
+          right.push(m[i]);
+        }
+      }
+    } else if (mustSplitRootGap) {
+      for (let i = 0; i < m.length; i++) {
+        if (rootAlongVals[i] <= maxRootSplitVal && left.length < m.length - 1) {
+          left.push(m[i]);
+        } else {
+          right.push(m[i]);
+        }
+      }
+    } else if (mustSplitTipGap) {
+      for (let i = 0; i < m.length; i++) {
+        if (tipAlongVals[i] <= maxTipSplitVal && left.length < m.length - 1) {
           left.push(m[i]);
         } else {
           right.push(m[i]);
@@ -1552,6 +1664,16 @@ function clusterExportStrandsByLockAndFlow(
           m[i].outNormal[2] * nz;
         if (nDot >= 0) left.push(m[i]);
         else right.push(m[i]);
+      }
+    } else if (minTanDot < 0.05) {
+      const sortedTDot = Float32Array.from(tDots).sort();
+      const medTDot = sortedTDot[m.length >>> 1];
+      for (let i = 0; i < m.length; i++) {
+        if (tDots[i] <= medTDot && left.length < m.length - 1) {
+          left.push(m[i]);
+        } else {
+          right.push(m[i]);
+        }
       }
     } else {
       const medianLat = sortedLat[m.length >>> 1];

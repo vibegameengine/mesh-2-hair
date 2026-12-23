@@ -1732,13 +1732,14 @@ export function cleanInteriorMeshStrands(
   // -------------------------------------------------------------------------
   // 4. Cuff-Aware & Watertight-Shell-Aware Support Helpers for Open-Air Neck Bridge Removal
   // -------------------------------------------------------------------------
+  const tiedHubs = volume.tiedGatherHubs ?? [];
   const defaultCuffAxialPad = Math.max(0.032, faceUnit * 0.068);
   const isInsideCuffChannel = (
     px: number,
     py: number,
     pz: number,
     axialPad = defaultCuffAxialPad,
-    radialScale = 1.25
+    radialScale = 1.34
   ): boolean => {
     for (let ci = 0; ci < cuffs.length; ci++) {
       const cuff = cuffs[ci];
@@ -1759,12 +1760,28 @@ export function cleanInteriorMeshStrands(
         return true;
       }
     }
+    for (let hi = 0; hi < tiedHubs.length; hi++) {
+      const hub = tiedHubs[hi];
+      const hAxis = hub.exitFlowDir ?? hub.outSkullDir;
+      const rcx = px - hub.cuffCenter[0];
+      const rcy = py - hub.cuffCenter[1];
+      const rcz = pz - hub.cuffCenter[2];
+      const axProj = rcx * hAxis[0] + rcy * hAxis[1] + rcz * hAxis[2];
+      const halfSpan = hub.outerRadius * 0.92 + axialPad;
+      if (Math.abs(axProj) > halfSpan) continue;
+      const radX = rcx - axProj * hAxis[0];
+      const radY = rcy - axProj * hAxis[1];
+      const radZ = rcz - axProj * hAxis[2];
+      if (Math.hypot(radX, radY, radZ) <= hub.outerRadius * 1.52 + 0.007) {
+        return true;
+      }
+    }
     return false;
   };
 
   /**
    * Checks whether segment `A -> B` passes through or steps across any keyed rigid cuff channel
-   * (including reclaimed brown+cyan UV-seam bleed collars on single-mesh Tripo GLBs!).
+   * or biological tied-gather waist (including unfitted Phase-1 ponytail bundles before Stage 4d fitting!).
    */
   const doesSegmentPassCuff = (
     ax: number,
@@ -1774,7 +1791,7 @@ export function cleanInteriorMeshStrands(
     by: number,
     bz: number
   ): boolean => {
-    if (cuffs.length === 0) return false;
+    if (cuffs.length === 0 && tiedHubs.length === 0) return false;
     const segMinY = Math.min(ay, by) - defaultCuffAxialPad;
     const segMaxY = Math.max(ay, by) + defaultCuffAxialPad;
     const dy = by - ay;
@@ -1789,7 +1806,28 @@ export function cleanInteriorMeshStrands(
         const qx = ax + (bx - ax) * tc;
         const qy = ay + (by - ay) * tc;
         const qz = az + (bz - az) * tc;
-        if (isInsideCuffChannel(qx, qy, qz, defaultCuffAxialPad, 1.3)) {
+        if (isInsideCuffChannel(qx, qy, qz, defaultCuffAxialPad, 1.36)) {
+          return true;
+        }
+      }
+    }
+    for (let hi = 0; hi < tiedHubs.length; hi++) {
+      const hub = tiedHubs[hi];
+      if (
+        segMaxY < hub.cuffCenter[1] - hub.outerRadius ||
+        segMinY > hub.cuffCenter[1] + hub.outerRadius
+      ) {
+        continue;
+      }
+      const tY =
+        Math.abs(dy) > 1e-6 ? clamp((hub.cuffCenter[1] - ay) / dy, 0, 1) : 0.5;
+      for (let s = 0; s < 5; s++) {
+        const t = s === 0 ? tY : s * 0.2 - 0.05;
+        const tc = clamp(t, 0, 1);
+        const qx = ax + (bx - ax) * tc;
+        const qy = ay + (by - ay) * tc;
+        const qz = az + (bz - az) * tc;
+        if (isInsideCuffChannel(qx, qy, qz, defaultCuffAxialPad, 1.36)) {
           return true;
         }
       }
@@ -1915,45 +1953,9 @@ export function cleanInteriorMeshStrands(
       pos[base + 2] += pushDir[2] * (rootPen + 0.0008);
     }
 
-    // 5A-2. Gentle Outer Cuff Silhouette Containment & Excursion-Only Open-Air Bridge Removal (`groupId === 0`)
+    // 5A-2. Excursion-Only Open-Air Bridge Removal (`groupId === 0`) — masked accessory gaps remain exempted from air-bridge culling
     if (groupId === 0) {
       let cuffAdjusted = false;
-      if (cuffs.length > 0) {
-        for (let p = 1; p < P; p++) {
-          const idx = base + p * 3;
-          const px = pos[idx];
-          const py = pos[idx + 1];
-          const pz = pos[idx + 2];
-          for (let ci = 0; ci < cuffs.length; ci++) {
-            const cuff = cuffs[ci];
-            if (py < cuff.minY - 0.0015 || py > cuff.maxY + 0.0015) continue;
-            const rcx = px - cuff.center[0];
-            const rcy = py - cuff.center[1];
-            const rcz = pz - cuff.center[2];
-            const axProj =
-              rcx * cuff.axis[0] + rcy * cuff.axis[1] + rcz * cuff.axis[2];
-            const radX = rcx - axProj * cuff.axis[0];
-            const radY = rcy - axProj * cuff.axis[1];
-            const radZ = rcz - axProj * cuff.axis[2];
-            const radDist = Math.hypot(radX, radY, radZ);
-            // On single-mesh Tripo GLBs, the cyan cuff is painted directly on the outer braid waist surface;
-            // only tuck points poking outside `outerRadius * 1.02` back to `outerRadius * 0.96` (never crush innerRadius!).
-            if (
-              radDist > cuff.outerRadius * 1.02 &&
-              radDist <= cuff.outerRadius * 1.38 + 0.008
-            ) {
-              const maxR = Math.max(0.0035, cuff.outerRadius * 0.96);
-              const sClamp = maxR / radDist;
-              pos[idx] = cuff.center[0] + axProj * cuff.axis[0] + radX * sClamp;
-              pos[idx + 1] =
-                cuff.center[1] + axProj * cuff.axis[1] + radY * sClamp;
-              pos[idx + 2] =
-                cuff.center[2] + axProj * cuff.axis[2] + radZ * sClamp;
-              cuffAdjusted = true;
-            }
-          }
-        }
-      }
 
       if (volume.isEmptyExteriorAirBetween) {
         const checkExtOpenAir = volume.isExteriorOpenAirPoint;

@@ -73,6 +73,8 @@ export const ru: TranslationCatalog = {
   app: {
     splitRawGlb: 'Сырой GLB (с кеингом)',
     splitCleanHair: 'Чистые волосы 3D',
+    splitBeforeAccessoryFit: 'До подгонки (рост от скальпа)',
+    splitAfterAccessoryFit: 'После подгонки (по кольцам)',
     brushActiveHint: '3D-кисть активна: ЛКМ — рисовать зону',
     rootEditHint:
       'Режим редактирования (Tab): тяните оси XYZ или точку · Shift+ЛКМ добавить · X удалить',
@@ -198,6 +200,11 @@ export const ru: TranslationCatalog = {
       clearOverrides: 'Сбросить правки',
     },
     step3: {
+      accessoryFitTitle: 'Подгонка под аксессуары',
+      accessoryFitBefore: 'До подгонки',
+      accessoryFitAfter: 'После подгонки',
+      accessoryFitSplit: 'До / После',
+      accessoryFitCountSuffix: 'акс.',
       algorithmTitle: 'Алгоритм построения прядей',
       generationMethods: {
         macroLocks: 'Пряди → Длина',

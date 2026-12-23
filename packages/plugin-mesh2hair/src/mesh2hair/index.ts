@@ -6,6 +6,7 @@ export * from './serializers';
 export * from './zipBundler';
 export * from './alembicExporter';
 export * from './hairCardsExporter';
+export * from './strandStripAtlas';
 export {
   Mesh2HairPipeline,
   convertMeshToHair,
@@ -36,6 +37,11 @@ export {
   traceStrandCloud,
 } from './stages/4_strandTracer';
 export { cleanInteriorMeshStrands } from './stages/4b_interiorCleanup';
+export {
+  fitFormedGroomToAccessories,
+  measureHairAccessories,
+  recomputeCloudCurveFrames,
+} from './stages/4d_accessoryFitter';
 export {
   buildFlowGuideLinesGeometry,
   buildHairBufferGeometry,

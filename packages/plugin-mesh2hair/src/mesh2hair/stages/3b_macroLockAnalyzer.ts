@@ -6,6 +6,7 @@ import type {
   MacroLockDecomposition,
   RigidCuffAnchor,
   SurfaceSample,
+  TiedGatherHub,
 } from '../types';
 
 // Harmonious muted studio palette inspired by @uni15g procedural macro-lock visualization
@@ -207,7 +208,9 @@ export function extractMacroLocks(
     bx: number,
     by: number,
     bz: number
-  ) => boolean
+  ) => boolean,
+  tiedGatherHubs?: TiedGatherHub[],
+  triangleZoneIds?: Int8Array
 ): MacroLockDecomposition {
   const { samples, totalTriangles, triWeldedIndices, weldedPositions } =
     surface;
@@ -297,11 +300,51 @@ export function extractMacroLocks(
     (chinY - refPosteriorMinY) / Math.max(0.05, faceUnit);
   const earTuckLengthFactor = smoothstepMacro(-0.08, 0.52, drapeBelowChinUnits);
 
-  // Mark welded vertices touching keyed bare-skin triangles so chroma hairlines are distinguished from free ribbons
+  const hasTiedGatherHubs = Boolean(
+    tiedGatherHubs &&
+      tiedGatherHubs.length > 0 &&
+      !semantics.isCustomRootPoints
+  );
+  const isBilateralTwinTailHubs = Boolean(
+    hasTiedGatherHubs && tiedGatherHubs && tiedGatherHubs.length >= 2
+  );
+  const twinTailPartX =
+    isBilateralTwinTailHubs && tiedGatherHubs
+      ? 0.5 *
+        (tiedGatherHubs[0].throatCenter[0] + tiedGatherHubs[1].throatCenter[0])
+      : noseX;
+  const selectTargetGatherHub = (px: number): TiedGatherHub | null => {
+    if (!hasTiedGatherHubs || !tiedGatherHubs || tiedGatherHubs.length === 0) {
+      return null;
+    }
+    if (tiedGatherHubs.length >= 2) {
+      const h0 = tiedGatherHubs[0];
+      const h1 = tiedGatherHubs[1];
+      const leftH = h0.throatCenter[0] <= h1.throatCenter[0] ? h0 : h1;
+      const rightH = h0.throatCenter[0] <= h1.throatCenter[0] ? h1 : h0;
+      return px >= twinTailPartX ? rightH : leftH;
+    }
+    return tiedGatherHubs[0];
+  };
+
+  // Mark welded vertices touching keyed bare-skin triangles vs rigid hair-tie cuff triangles (`triangleZoneIds[t] === -2`)
   const vertTouchesKeyed = new Uint8Array(WN);
+  const vertTouchesCuff = new Uint8Array(WN);
+  if (triangleZoneIds) {
+    for (let t = 0; t < totalTriangles; t++) {
+      if (triangleZoneIds[t] === -2) {
+        vertTouchesCuff[triWeldedIndices[t * 3]] = 1;
+        vertTouchesCuff[triWeldedIndices[t * 3 + 1]] = 1;
+        vertTouchesCuff[triWeldedIndices[t * 3 + 2]] = 1;
+      }
+    }
+  }
   if (activeTriangleMask) {
     for (let t = 0; t < totalTriangles; t++) {
-      if (activeTriangleMask[t] === 0) {
+      if (
+        activeTriangleMask[t] === 0 &&
+        !(triangleZoneIds && triangleZoneIds[t] === -2)
+      ) {
         vertTouchesKeyed[triWeldedIndices[t * 3]] = 1;
         vertTouchesKeyed[triWeldedIndices[t * 3 + 1]] = 1;
         vertTouchesKeyed[triWeldedIndices[t * 3 + 2]] = 1;
@@ -457,6 +500,11 @@ export function extractMacroLocks(
     ey /= el;
     ez /= el;
 
+    // Hair-tie cuff rim edges are choke portals (not free-hanging ribbon side edges or bare-skin ear cutouts) — never deflect tangentially along cuff rims!
+    if (vertTouchesCuff[a] || vertTouchesCuff[b]) {
+      return;
+    }
+
     if (!vertTouchesKeyed[a] && !vertTouchesKeyed[b]) {
       const fx = lockFlow[ownerM * 3];
       const fy = lockFlow[ownerM * 3 + 1];
@@ -475,7 +523,7 @@ export function extractMacroLocks(
       return;
     }
 
-    // Keyed skin boundary edge: check if it lies along the lateral temple / supra-auricular / retro-auricular ear cutout!
+    // Keyed skin boundary edge: check if it lies along the lateral temple / ear cutout OR (on tied scalps) lower occipital nape hairline!
     if (semantics.isCustomRootPoints) return;
     const mx = 0.5 * (ax + bx);
     const my = 0.5 * (ay + by);
@@ -485,9 +533,89 @@ export function extractMacroLocks(
       sideSign >= 0
         ? (semantics.hasExposedRightEar ?? true)
         : (semantics.hasExposedLeftEar ?? true);
+    const absDx = Math.abs(mx - noseX);
+    const isTiedScalpOwner = hasTiedGatherHubs && isDetachedM[ownerM] === 0;
+
+    if (isTiedScalpOwner) {
+      const isTiedEarOrTempleRim =
+        hasSideEar &&
+        absDx >= cranRx * 0.42 &&
+        my >= chinY - faceUnit * 0.52 &&
+        my <= foreheadHairlineY + faceUnit * 0.03 &&
+        mz <= noseZ - faceUnit * 0.34;
+      const isTiedLowerNapeRim =
+        my >= chinY - faceUnit * 0.55 &&
+        my <= earCy + earRy * 0.25 &&
+        mz <= earCz + earRz * 0.15 &&
+        (!isBilateralTwinTailHubs || Math.abs(mx - twinTailPartX) >= 0.012);
+      if (!isTiedEarOrTempleRim && !isTiedLowerNapeRim) {
+        return;
+      }
+
+      // Orient hairline glide tangent strictly into the tie-ward Cranial Polarity hemisphere (+Y/+tie behind ear & along nape!)
+      const aPos = scalpActivePos[ownerM];
+      const pcx = cranialPolarityDirections
+        ? cranialPolarityDirections[aPos * 3]
+        : lockFlow[ownerM * 3];
+      const pcy = cranialPolarityDirections
+        ? cranialPolarityDirections[aPos * 3 + 1]
+        : lockFlow[ownerM * 3 + 1];
+      const pcz = cranialPolarityDirections
+        ? cranialPolarityDirections[aPos * 3 + 2]
+        : lockFlow[ownerM * 3 + 2];
+      if (ex * pcx + ey * pcy + ez * pcz < 0) {
+        ex = -ex;
+        ey = -ey;
+        ez = -ez;
+      }
+
+      const sTri = samples[scalpTriIdx[ownerM]];
+      let inX = sTri.px - mx;
+      let inY = sTri.py - my;
+      let inZ = sTri.pz - mz;
+      const inDotE = inX * ex + inY * ey + inZ * ez;
+      inX -= inDotE * ex;
+      inY -= inDotE * ey;
+      inZ -= inDotE * ez;
+      const inDotN = inX * sTri.pnx + inY * sTri.pny + inZ * sTri.pnz;
+      inX -= inDotN * sTri.pnx;
+      inY -= inDotN * sTri.pny;
+      inZ -= inDotN * sTri.pnz;
+      const inL = Math.hypot(inX, inY, inZ);
+      if (inL > 1e-5) {
+        inX /= inL;
+        inY /= inL;
+        inZ /= inL;
+        const cushion = inZ > 0.25 ? 0.08 : 0.24;
+        ex = ex * (1 - cushion) + inX * cushion;
+        ey = ey * (1 - cushion) + inY * cushion;
+        ez = ez * (1 - cushion) + inZ * cushion;
+      }
+
+      // Blend smoothly with tie-ward polarity so lower-nape borders lift directly up into the sweep rather than running horizontally forever
+      ex = ex * 0.62 + pcx * 0.38;
+      ey = ey * 0.62 + pcy * 0.38;
+      ez = ez * 0.62 + pcz * 0.38;
+
+      const eDotN = ex * sTri.pnx + ey * sTri.pny + ez * sTri.pnz;
+      ex -= eDotN * sTri.pnx;
+      ey -= eDotN * sTri.pny;
+      ez -= eDotN * sTri.pnz;
+      const eNorm = Math.hypot(ex, ey, ez);
+      if (eNorm < 1e-5) return;
+      ex /= eNorm;
+      ey /= eNorm;
+      ez /= eNorm;
+
+      earCutoutDir[ownerM * 3] += ex * el;
+      earCutoutDir[ownerM * 3 + 1] += ey * el;
+      earCutoutDir[ownerM * 3 + 2] += ez * el;
+      hasEarCutoutBoundary[ownerM] = 1;
+      return;
+    }
+
     if (!hasSideEar) return;
 
-    const absDx = Math.abs(mx - noseX);
     if (
       absDx < cranRx * 0.42 ||
       my < earCy - earRy * 1.25 ||
@@ -662,14 +790,26 @@ export function extractMacroLocks(
         if (!hasSideEar) continue;
 
         const absDx = Math.abs(s.px - noseX);
-        if (
-          absDx < cranRx * 0.38 ||
-          s.py < earCy - earRy * 1.15 ||
-          s.py > foreheadHairlineY + faceUnit * 0.08 ||
-          s.pz > noseZ - faceUnit * 0.35 ||
-          s.pz < earCz - earRz * 2.05
-        ) {
-          continue;
+        const isTiedScalpM = hasTiedGatherHubs && isDetachedM[m] === 0;
+        if (isTiedScalpM) {
+          if (
+            s.py < chinY - faceUnit * 0.55 ||
+            s.py > foreheadHairlineY + faceUnit * 0.06 ||
+            s.pz > noseZ - faceUnit * 0.35 ||
+            (isBilateralTwinTailHubs && Math.abs(s.px - twinTailPartX) < 0.012)
+          ) {
+            continue;
+          }
+        } else {
+          if (
+            absDx < cranRx * 0.38 ||
+            s.py < earCy - earRy * 1.15 ||
+            s.py > foreheadHairlineY + faceUnit * 0.08 ||
+            s.pz > noseZ - faceUnit * 0.35 ||
+            s.pz < earCz - earRz * 2.05
+          ) {
+            continue;
+          }
         }
 
         let accX = earCutoutDir[m * 3] * earCutoutWeight[m] * 1.5;
@@ -683,7 +823,15 @@ export function extractMacroLocks(
             const nb = vertScalpTris[ptr];
             const nbW = earCutoutWeight[nb];
             if (nbW <= 1e-4) continue;
+            if (isTiedScalpM && isDetachedM[nb] !== 0) continue;
             const snb = samples[scalpTriIdx[nb]];
+            if (
+              isTiedScalpM &&
+              isBilateralTwinTailHubs &&
+              (s.px - twinTailPartX) * (snb.px - twinTailPartX) <= 0
+            ) {
+              continue;
+            }
             const nDot = s.pnx * snb.pnx + s.pny * snb.pny + s.pnz * snb.pnz;
             if (nDot < 0.36) continue;
             accX += earCutoutDir[nb * 3] * nbW * nDot;
@@ -822,7 +970,10 @@ export function extractMacroLocks(
         }
         continue;
       }
-      if (s.py < chinY) continue;
+      const minAttachedPolY = hasTiedGatherHubs
+        ? chinY - faceUnit * 0.55
+        : chinY;
+      if (s.py < minAttachedPolY) continue;
       let pcx = cranialPolarityDirections[aPos * 3];
       let pcy = cranialPolarityDirections[aPos * 3 + 1];
       let pcz = cranialPolarityDirections[aPos * 3 + 2];
@@ -945,8 +1096,9 @@ export function extractMacroLocks(
     dirZ: number,
     dirSign: number,
     stepSize: number,
-    outState: Float64Array // [qx, qy, qz, mNext]
+    outState: Float64Array // [qx, qy, qz, mNext, tunneledThroughCuff]
   ): boolean => {
+    outState[4] = 0;
     const candX = px + dirX * stepSize;
     const candY = py + dirY * stepSize;
     const candZ = pz + dirZ * stepSize;
@@ -961,11 +1113,26 @@ export function extractMacroLocks(
       bestQy = 0,
       bestQz = 0;
 
+    const nearGatherHub = hasTiedGatherHubs ? selectTargetGatherHub(px) : null;
+    const isCurDetached = isDetachedM[mCur] === 1;
+    // When `hasTiedGatherHubs` is active, keep cranial scalp (`isDetachedM === 0`) and detached plume (`isDetachedM === 1`)
+    // cleanly separated during surface tracing so 100% of scalp-to-plume locks weld smoothly via Pass W1 + Pass W2!
+    const canCrossGatherPlumeSeam = false && nearGatherHub !== null;
+
     const evalCandidate = (
       mCand: number,
       minNormalDot: number,
       minFlowDot: number
     ) => {
+      if (hasTiedGatherHubs && isDetachedM[mCand] !== isDetachedM[mCur]) {
+        const allowSeam =
+          canCrossGatherPlumeSeam &&
+          ((!isCurDetached && isDetachedM[mCand] === 1 && dirSign > 0) ||
+            (isCurDetached && isDetachedM[mCand] === 0 && dirSign < 0));
+        if (!allowSeam) {
+          return;
+        }
+      }
       const sCand = samples[scalpTriIdx[mCand]];
       if (
         sCur.pnx * sCand.pnx + sCur.pny * sCand.pny + sCur.pnz * sCand.pnz <
@@ -1032,7 +1199,6 @@ export function extractMacroLocks(
         : -1;
 
     // Pass 2: Tight co-directional overlapping tuft bridge (strictly blocked from crossing exterior open air!)
-    const isCurDetached = isDetachedM[mCur] === 1;
     let tunneledThroughCuff = false;
     const isNearEarTuckPassage =
       pz < noseZ - faceUnit * 0.36 &&
@@ -1060,8 +1226,13 @@ export function extractMacroLocks(
             while (mCand !== -1) {
               if (visitStamp[mCand] !== stamp) {
                 const isCandDetached = isDetachedM[mCand] === 1;
-                // Never jump downstream from attached cranial hair across onto a detached braid
-                if (!(!isCurDetached && isCandDetached && dirSign > 0)) {
+                const allowDetachedTransition = hasTiedGatherHubs
+                  ? isCandDetached === isCurDetached ||
+                    (canCrossGatherPlumeSeam &&
+                      ((!isCurDetached && isCandDetached && dirSign > 0) ||
+                        (isCurDetached && !isCandDetached && dirSign < 0)))
+                  : !(!isCurDetached && isCandDetached && dirSign > 0);
+                if (allowDetachedTransition) {
                   const sCand = samples[scalpTriIdx[mCand]];
                   if (
                     sCur.pnx * sCand.pnx +
@@ -1177,7 +1348,7 @@ export function extractMacroLocks(
             while (mCand !== -1) {
               if (mCand !== mCur) {
                 const isCandDetached = isDetachedM[mCand] === 1;
-                if (isCandDetached || dirSign < 0) {
+                if (isCandDetached || (!hasTiedGatherHubs && dirSign < 0)) {
                   const sCand = samples[scalpTriIdx[mCand]];
                   const pnDot =
                     sCur.pnx * sCand.pnx +
@@ -1249,115 +1420,145 @@ export function extractMacroLocks(
       }
     }
 
-    // Pass 2b: Rigid Cuff Anchor Waist Tunneling — routes locks through separated rigid cuffs (e.g. upper occipital cuff & lower brush cuff)
     const curAdvanceAfterP2a =
       bestM >= 0
         ? (bestQx - px) * dirX + (bestQy - py) * dirY + (bestQz - pz) * dirZ
         : -1;
+
+    // Pass 2b: Un-Pinched Masked-Accessory Seam Bridge (zero hole-funneling, zero radial waist clamping).
+    // When non-hair accessory triangles (`triangleZoneIds[t] === -2`) were masked out, hair locks glide straight across
+    // the masked gap along their natural stream tangent while preserving their full transverse offset.
+    const touchesMaskedAccessorySeam =
+      vertTouchesCuff[triWeldedIndices[tCur * 3]] === 1 ||
+      vertTouchesCuff[triWeldedIndices[tCur * 3 + 1]] === 1 ||
+      vertTouchesCuff[triWeldedIndices[tCur * 3 + 2]] === 1;
+    let ring1TouchesAccessory = touchesMaskedAccessorySeam;
+    if (!ring1TouchesAccessory) {
+      for (let i = 0; i < r1Count; i++) {
+        const tNb = scalpTriIdx[ring1Buf[i]];
+        if (
+          vertTouchesCuff[triWeldedIndices[tNb * 3]] === 1 ||
+          vertTouchesCuff[triWeldedIndices[tNb * 3 + 1]] === 1 ||
+          vertTouchesCuff[triWeldedIndices[tNb * 3 + 2]] === 1
+        ) {
+          ring1TouchesAccessory = true;
+          break;
+        }
+      }
+    }
+
     if (
-      cuffAnchors &&
-      cuffAnchors.length > 0 &&
+      (ring1TouchesAccessory || canCrossGatherPlumeSeam) &&
       (bestM < 0 ||
-        bestD2 > 0.006 * 0.006 ||
-        curAdvanceAfterP2a < stepSize * 0.28)
+        bestD2 > 0.0058 * 0.0058 ||
+        curAdvanceAfterP2a < stepSize * 0.35)
     ) {
-      for (let ci = 0; ci < cuffAnchors.length; ci++) {
-        const cuff = cuffAnchors[ci];
-        const cuffH = Math.max(0.008, cuff.maxY - cuff.minY);
-        const cuffReachPad = Math.max(0.02, faceUnit * 0.09);
-        if (
-          candY < cuff.minY - cuffReachPad ||
-          candY > cuff.maxY + cuffReachPad
-        ) {
-          continue;
-        }
-        let axX = cuff.axis[0];
-        let axY = cuff.axis[1];
-        let axZ = cuff.axis[2];
-        if (dirSign > 0 ? axY > 0 : axY < 0) {
-          axX = -axX;
-          axY = -axY;
-          axZ = -axZ;
-        }
-        if (dirX * axX + dirY * axY + dirZ * axZ < -0.2) continue;
+      let bDx = dirX;
+      let bDy = dirY;
+      let bDz = dirZ;
+      if (
+        canCrossGatherPlumeSeam &&
+        nearGatherHub &&
+        ((!isCurDetached && dirSign > 0) || (isCurDetached && dirSign < 0))
+      ) {
+        const streamDir = nearGatherHub.exitFlowDir ?? nearGatherHub.outSkullDir;
+        const sgn = dirSign > 0 ? 1 : -1;
+        bDx = dirX * 0.58 + streamDir[0] * sgn * 0.42;
+        bDy = dirY * 0.58 + streamDir[1] * sgn * 0.42;
+        bDz = dirZ * 0.58 + streamDir[2] * sgn * 0.42;
+        const bDl = Math.hypot(bDx, bDy, bDz) || 1;
+        bDx /= bDl;
+        bDy /= bDl;
+        bDz /= bDl;
+      }
 
-        const rcx = candX - cuff.center[0];
-        const rcy = candY - cuff.center[1];
-        const rcz = candZ - cuff.center[2];
-        const axProj = rcx * axX + rcy * axY + rcz * axZ;
-        const radX = rcx - axProj * axX;
-        const radY = rcy - axProj * axY;
-        const radZ = rcz - axProj * axZ;
-        const radDist = Math.hypot(radX, radY, radZ);
-        if (
-          radDist > cuff.outerRadius * 1.5 + cuffReachPad * 0.65 ||
-          Math.abs(axProj) > cuffH * 0.85 + cuffReachPad
-        ) {
-          continue;
-        }
+      const maxSpan = nearGatherHub
+        ? Math.max(0.038, faceUnit * 0.2, nearGatherHub.outerRadius * 1.95)
+        : Math.max(0.032, faceUnit * 0.16);
+      const maxLateralSq = Math.pow(Math.max(0.024, maxSpan * 0.72), 2);
+      let exitM = -1;
+      let exitScore = Infinity;
+      let eQx = 0,
+        eQy = 0,
+        eQz = 0;
 
-        // Locate target hair triangle on the exit side of this rigid cuff anchor
-        const exitPad = Math.max(0.012, faceUnit * 0.035);
-        const portalX = cuff.center[0] + axX * (cuffH * 0.5 + exitPad);
-        const portalY = cuff.center[1] + axY * (cuffH * 0.5 + exitPad);
-        const portalZ = cuff.center[2] + axZ * (cuffH * 0.5 + exitPad);
-        const maxPortalR = Math.max(0.042, faceUnit * 0.2, cuff.outerRadius * 1.6 + exitPad);
-        const maxPortalRSq = maxPortalR * maxPortalR;
-        const minGx = Math.floor((portalX - maxPortalR) / triCellSize);
-        const maxGx = Math.floor((portalX + maxPortalR) / triCellSize);
-        const minGy = Math.floor((portalY - maxPortalR) / triCellSize);
-        const maxGy = Math.floor((portalY + maxPortalR) / triCellSize);
-        const minGz = Math.floor((portalZ - maxPortalR) / triCellSize);
-        const maxGz = Math.floor((portalZ + maxPortalR) / triCellSize);
-
-        let exitM = -1;
-        let exitD2 = maxPortalRSq;
-        let eQx = 0,
-          eQy = 0,
-          eQz = 0;
+      for (let pStep = 1; pStep <= 3; pStep++) {
+        const probeD = (maxSpan * pStep) / 3;
+        const probeX = px + bDx * probeD;
+        const probeY = py + bDy * probeD;
+        const probeZ = pz + bDz * probeD;
+        const searchR = Math.max(0.024, maxSpan * 0.65);
+        const minGx = Math.floor((probeX - searchR) / triCellSize);
+        const maxGx = Math.floor((probeX + searchR) / triCellSize);
+        const minGy = Math.floor((probeY - searchR) / triCellSize);
+        const maxGy = Math.floor((probeY + searchR) / triCellSize);
+        const minGz = Math.floor((probeZ - searchR) / triCellSize);
+        const maxGz = Math.floor((probeZ + searchR) / triCellSize);
 
         for (let gz = minGz; gz <= maxGz; gz++) {
           for (let gy = minGy; gy <= maxGy; gy++) {
             for (let gx = minGx; gx <= maxGx; gx++) {
               let mCand = triCellHead[hashGrid3D(gx, gy, gz)];
               while (mCand !== -1) {
-                const sCand = samples[scalpTriIdx[mCand]];
-                const exitAx =
-                  (sCand.px - cuff.center[0]) * axX +
-                  (sCand.py - cuff.center[1]) * axY +
-                  (sCand.pz - cuff.center[2]) * axZ;
-                if (exitAx >= cuffH * 0.16) {
-                  const d2 = closestPointOnTriangle(
-                    portalX,
-                    portalY,
-                    portalZ,
-                    sCand,
-                    projScratch
-                  );
-                  if (
-                    d2 < exitD2 &&
-                    !(
-                      isEmptyExteriorAirBetween &&
-                      isEmptyExteriorAirBetween(
-                        portalX,
-                        portalY,
-                        portalZ,
+                if (mCand !== mCur) {
+                  const candIsDet = isDetachedM[mCand] === 1;
+                  const domainOk = hasTiedGatherHubs
+                    ? (isCurDetached && candIsDet) ||
+                      (canCrossGatherPlumeSeam &&
+                        ((!isCurDetached && candIsDet && dirSign > 0) ||
+                          (isCurDetached && !candIsDet && dirSign < 0)))
+                    : candIsDet === isCurDetached;
+                  const partOk =
+                    !isBilateralTwinTailHubs ||
+                    (px - twinTailPartX) *
+                      (samples[scalpTriIdx[mCand]].px - twinTailPartX) >=
+                      -1e-4;
+                  if (domainOk && partOk) {
+                    const sCand = samples[scalpTriIdx[mCand]];
+                    const d2 = closestPointOnTriangle(
+                      probeX,
+                      probeY,
+                      probeZ,
+                      sCand,
+                      projScratch
+                    );
+                    if (
+                      d2 <= searchR * searchR &&
+                      !isInsideExposedEarVolume(
                         projScratch[0],
                         projScratch[1],
                         projScratch[2]
                       )
-                    )
-                  ) {
-                    const stepFwd =
-                      (projScratch[0] - px) * axX +
-                      (projScratch[1] - py) * axY +
-                      (projScratch[2] - pz) * axZ;
-                    if (stepFwd >= stepSize * 0.35) {
-                      exitD2 = d2;
-                      exitM = mCand;
-                      eQx = projScratch[0];
-                      eQy = projScratch[1];
-                      eQz = projScratch[2];
+                    ) {
+                      const relX = projScratch[0] - px;
+                      const relY = projScratch[1] - py;
+                      const relZ = projScratch[2] - pz;
+                      const fwd = relX * bDx + relY * bDy + relZ * bDz;
+                      const latX = relX - fwd * bDx;
+                      const latY = relY - fwd * bDy;
+                      const latZ = relZ - fwd * bDz;
+                      const latSq = latX * latX + latY * latY + latZ * latZ;
+                      if (
+                        fwd >= stepSize * 0.45 &&
+                        fwd <= maxSpan * 1.15 &&
+                        latSq <= maxLateralSq
+                      ) {
+                        const cfx = lockFlow[mCand * 3] * dirSign;
+                        const cfy = lockFlow[mCand * 3 + 1] * dirSign;
+                        const cfz = lockFlow[mCand * 3 + 2] * dirSign;
+                        const fCos = cfx * bDx + cfy * bDy + cfz * bDz;
+                        if (fCos > -0.22) {
+                          const score =
+                            latSq * 2.4 + fwd * fwd * 0.35 - fCos * 0.0004;
+                          if (score < exitScore) {
+                            exitScore = score;
+                            exitM = mCand;
+                            eQx = projScratch[0];
+                            eQy = projScratch[1];
+                            eQz = projScratch[2];
+                          }
+                        }
+                      }
                     }
                   }
                 }
@@ -1366,53 +1567,25 @@ export function extractMacroLocks(
             }
           }
         }
+      }
 
-        if (exitM >= 0) {
-          let tDx = dirX * 0.35 + axX * 0.65;
-          let tDy = dirY * 0.35 + axY * 0.65;
-          let tDz = dirZ * 0.35 + axZ * 0.65;
-          const tDl = Math.hypot(tDx, tDy, tDz) || 1;
-          tDx /= tDl;
-          tDy /= tDl;
-          tDz /= tDl;
-
-          let wX = px + tDx * stepSize;
-          let wY = py + tDy * stepSize;
-          let wZ = pz + tDz * stepSize;
-          const wRelX = wX - cuff.center[0];
-          const wRelY = wY - cuff.center[1];
-          const wRelZ = wZ - cuff.center[2];
-          const wAx = wRelX * axX + wRelY * axY + wRelZ * axZ;
-          let wRadX = wRelX - wAx * axX;
-          let wRadY = wRelY - wAx * axY;
-          let wRadZ = wRelZ - wAx * axZ;
-          const wRadL = Math.hypot(wRadX, wRadY, wRadZ);
-          const maxWaistR = Math.max(0.0028, cuff.innerRadius * 0.58);
-          if (wRadL > maxWaistR) {
-            const sClamp = maxWaistR / wRadL;
-            wRadX *= sClamp;
-            wRadY *= sClamp;
-            wRadZ *= sClamp;
-            wX = cuff.center[0] + wAx * axX + wRadX;
-            wY = cuff.center[1] + wAx * axY + wRadY;
-            wZ = cuff.center[2] + wAx * axZ + wRadZ;
-          }
-
-          const dToExit = Math.hypot(eQx - wX, eQy - wY, eQz - wZ);
-          if (dToExit <= stepSize * 1.15 || wAx >= cuffH * 0.5 + 0.002) {
-            bestQx = eQx;
-            bestQy = eQy;
-            bestQz = eQz;
-          } else {
-            bestQx = wX;
-            bestQy = wY;
-            bestQz = wZ;
-          }
-          bestM = exitM;
-          bestD2 = 0;
-          tunneledThroughCuff = true;
-          break;
+      if (exitM >= 0) {
+        const toEx = eQx - px;
+        const toEy = eQy - py;
+        const toEz = eQz - pz;
+        const dToExit = Math.hypot(toEx, toEy, toEz);
+        if (dToExit <= stepSize * 1.35) {
+          bestQx = eQx;
+          bestQy = eQy;
+          bestQz = eQz;
+        } else {
+          bestQx = px + (toEx / dToExit) * stepSize;
+          bestQy = py + (toEy / dToExit) * stepSize;
+          bestQz = pz + (toEz / dToExit) * stepSize;
         }
+        bestM = exitM;
+        bestD2 = 0;
+        tunneledThroughCuff = true;
       }
     }
 
@@ -1556,14 +1729,15 @@ export function extractMacroLocks(
     outState[1] = bestQy;
     outState[2] = bestQz;
     outState[3] = bestM;
+    outState[4] = tunneledThroughCuff ? 1 : 0;
     return true;
   };
 
-  const stepState = new Float64Array(4);
-  const upPtsBuf = new Float32Array(240 * 3);
-  const upTriBuf = new Int32Array(240);
-  const dnPtsBuf = new Float32Array(240 * 3);
-  const dnTriBuf = new Int32Array(240);
+  const stepState = new Float64Array(5);
+  const upPtsBuf = new Float32Array(320 * 3);
+  const upTriBuf = new Int32Array(320);
+  const dnPtsBuf = new Float32Array(320 * 3);
+  const dnTriBuf = new Int32Array(320);
 
   // Physical lock arc-length ceiling derived from actual active hair vertical span relative to cranium
   // (includes S-curve detour budget for behind-the-ear tucked locks on long hairstyles)
@@ -1625,16 +1799,34 @@ export function extractMacroLocks(
       );
     }
 
+    if (
+      hasTiedGatherHubs &&
+      tiedGatherHubs &&
+      !semantics.isCustomRootPoints
+    ) {
+      let maxHubSpanY = drapeBelowSkull;
+      for (let hi = 0; hi < tiedGatherHubs.length; hi++) {
+        maxHubSpanY = Math.max(
+          maxHubSpanY,
+          tiedGatherHubs[hi].cuffCenter[1] - scalpMinY
+        );
+      }
+      localMaxLockArc = Math.max(
+        localMaxLockArc,
+        cranRy * 2.25 + maxHubSpanY * 1.65
+      );
+    }
+
     const maxUpArc =
       isShortHaircut && earTuckLengthFactor < 0.35
         ? localMaxLockArc * 0.58
         : localMaxLockArc * 0.85;
     const maxUpSteps = Math.min(
-      195,
+      260,
       Math.max(16, Math.ceil(maxUpArc / stepSize))
     );
     const maxDnSteps = Math.min(
-      235,
+      305,
       Math.max(20, Math.ceil((localMaxLockArc * 0.96) / stepSize))
     );
 
@@ -1649,6 +1841,7 @@ export function extractMacroLocks(
       let dx = -lockFlow[mSeed * 3];
       let dy = -lockFlow[mSeed * 3 + 1];
       let dz = -lockFlow[mSeed * 3 + 2];
+      let attachedUpstreamArcAfterCuff = 0;
 
       for (let step = 0; step < maxUpSteps; step++) {
         if (
@@ -1660,6 +1853,7 @@ export function extractMacroLocks(
           qy = stepState[1],
           qz = stepState[2];
         const mNext = stepState[3] | 0;
+        const stepTunneled = stepState[4] > 0.5;
 
         if (semantics.isCustomRootPoints && semantics.hairRootPoints.length > 0) {
           let curMinD = Infinity;
@@ -1691,6 +1885,105 @@ export function extractMacroLocks(
             qy < py - 0.003
           ) {
             break;
+          }
+        } else if (hasTiedGatherHubs && isDetachedM[mSeed] === 0) {
+          if (
+            detachedCount > 16 &&
+            isDetachedM[mNext] === 1 &&
+            Math.abs(samples[scalpTriIdx[mNext]].ny) > 0.82
+          ) {
+            break;
+          }
+          if (
+            isDetachedM[mNext] === 0 &&
+            qy < foreheadHairlineY - faceUnit * 0.04 &&
+            Math.abs(samples[scalpTriIdx[mNext]].ny) > 0.88
+          ) {
+            break;
+          }
+          // Prevent upstream root search from walking backward INTO the gather hub sink (`cuffCenter`) or crossing opposite crown/nape gather polarity
+          const upHub = selectTargetGatherHub(s0.px);
+          if (upHub && isDetachedM[mCur] === 0 && isDetachedM[mNext] === 0) {
+            const fromCuffX = px - upHub.cuffCenter[0];
+            const fromCuffY = py - upHub.cuffCenter[1];
+            const fromCuffZ = pz - upHub.cuffCenter[2];
+            const dPrevCuff = Math.hypot(fromCuffX, fromCuffY, fromCuffZ);
+            const dNextCuff = Math.hypot(
+              qx - upHub.cuffCenter[0],
+              qy - upHub.cuffCenter[1],
+              qz - upHub.cuffCenter[2]
+            );
+            const stepAwayDot =
+              (qx - px) * fromCuffX +
+              (qy - py) * fromCuffY +
+              (qz - pz) * fromCuffZ;
+            if (
+              dPrevCuff <= upHub.outerRadius * 1.65 &&
+              (dNextCuff < dPrevCuff - faceUnit * 0.001 || stepAwayDot <= 0)
+            ) {
+              break;
+            }
+            if (cranialPolarityDirections) {
+              const polYSeed =
+                cranialPolarityDirections[scalpActivePos[mSeed] * 3 + 1];
+              const polYNext =
+                cranialPolarityDirections[scalpActivePos[mNext] * 3 + 1];
+              if (
+                pz < cranCz + cranRz * 0.05 &&
+                Math.abs(polYSeed) > 0.22 &&
+                Math.abs(polYNext) > 0.22 &&
+                polYSeed * polYNext < -0.05
+              ) {
+                break;
+              }
+            }
+          }
+          // On bilateral Twin Tails, keep left and right locks cleanly parted along the sagittal crown & posterior skull midline!
+          if (isBilateralTwinTailHubs) {
+            const onCrownOrPosterior =
+              py > foreheadHairlineY - faceUnit * 0.06 ||
+              pz < cranCz + cranRz * 0.08;
+            if (
+              onCrownOrPosterior &&
+              (px - twinTailPartX) * (qx - twinTailPartX) <= 0
+            ) {
+              break;
+            }
+          }
+          // On single occipital braid/ponytail, allow upstream tracing all the way forward over the crown to the frontal hairline
+          if (qy < browY - faceUnit * 0.08 && qz > cranCz) {
+            break;
+          }
+        } else if (hasTiedGatherHubs && isDetachedM[mSeed] === 1) {
+          if (
+            detachedCount > 16 &&
+            isDetachedM[mNext] === 1 &&
+            Math.abs(samples[scalpTriIdx[mNext]].ny) > 0.82
+          ) {
+            break;
+          }
+          if (!stepTunneled) {
+            const sPrevUp = samples[scalpTriIdx[mCur]];
+            const sNextUp = samples[scalpTriIdx[mNext]];
+            const rawDotUp =
+              sPrevUp.nx * sNextUp.nx +
+              sPrevUp.ny * sNextUp.ny +
+              sPrevUp.nz * sNextUp.nz;
+            if (
+              rawDotUp < 0.32 &&
+              Math.abs(Math.abs(sPrevUp.ny) - Math.abs(sNextUp.ny)) > 0.45
+            ) {
+              break;
+            }
+          }
+          // On single rear braid, once a detached braid weave lock tunnels upstream under the top tie onto the occipital skull,
+          // tuck it ~3.2 cm smoothly underneath the tie so zero flat-cut braid roots ever jut out below the tie!
+          if (isDetachedM[mNext] === 0) {
+            attachedUpstreamArcAfterCuff += Math.hypot(
+              qx - px,
+              qy - py,
+              qz - pz
+            );
           }
         } else {
           // On parted long hairstyles (`gitl hair.glb`), stop upstream ONLY at the upper sagittal crown parting
@@ -1728,20 +2021,26 @@ export function extractMacroLocks(
         upTriBuf[upCount] = mNext;
         upCount++;
 
+        if (attachedUpstreamArcAfterCuff >= faceUnit * 0.14) {
+          break;
+        }
+
         const nfx = -lockFlow[mNext * 3];
         const nfy = -lockFlow[mNext * 3 + 1];
         const nfz = -lockFlow[mNext * 3 + 2];
         const upDot = nfx * dx + nfy * dy + nfz * dz;
         const allowBraidWeaveTurnUp =
           isDetachedM[mNext] === 1 && nfy > 0.14 && upDot > -0.26;
-        if (upDot < 0.2 && !allowBraidWeaveTurnUp) {
+        if (!stepTunneled && upDot < 0.2 && !allowBraidWeaveTurnUp) {
           // Reached crown parting line or whorl origin
           break;
         }
 
-        dx = dx * 0.28 + nfx * 0.72;
-        dy = dy * 0.28 + nfy * 0.72;
-        dz = dz * 0.28 + nfz * 0.72;
+        const blendNew = stepTunneled ? 0.85 : 0.72;
+        const blendOld = 1 - blendNew;
+        dx = dx * blendOld + nfx * blendNew;
+        dy = dy * blendOld + nfy * blendNew;
+        dz = dz * blendOld + nfz * blendNew;
         const dl = Math.hypot(dx, dy, dz) || 1;
         dx /= dl;
         dy /= dl;
@@ -1762,7 +2061,7 @@ export function extractMacroLocks(
       rootY <= foreheadHairlineY + faceUnit * 0.04 &&
       rootZ >= earCz - earRz * 0.35;
 
-    // 2. Downstream trace (+lockFlow -> sculpted lock tip)
+    // 2. Downstream trace (+lockFlow -> sculpted lock tip or cranial tie throat)
     let dnCount = 0;
     let dnLen = 0;
     {
@@ -1773,6 +2072,10 @@ export function extractMacroLocks(
       let dx = lockFlow[mSeed * 3];
       let dy = lockFlow[mSeed * 3 + 1];
       let dz = lockFlow[mSeed * 3 + 2];
+      const isTiedAttachedSeed = hasTiedGatherHubs && isDetachedM[mSeed] === 0;
+      const seedTargetHub = isTiedAttachedSeed
+        ? selectTargetGatherHub(s0.px)
+        : null;
 
       for (let step = 0; step < maxDnSteps; step++) {
         if (
@@ -1784,76 +2087,155 @@ export function extractMacroLocks(
           qy = stepState[1],
           qz = stepState[2];
         const mNext = stepState[3] | 0;
+        const stepTunneled = stepState[4] > 0.5;
+        const curStillOnAttachedScalp =
+          isDetachedM[mCur] === 0 && isDetachedM[mNext] === 0;
 
-        // Allow front-to-back swept pompadours (`Tripo`) and supra-auricular S-arches (`gitl hair.glb`)
-        // to arch upward whenever sweeping BACKWARD (`qz < pz - 0.0012`) above `earCy - faceUnit * 0.15`;
-        // block upward climb on lower hanging hair (`py < chinY`) or forward-moving face locks!
-        if (py < chinY && qy > py + 0.0042) {
-          break;
-        }
-        if (isShortHaircut) {
-          if (py < earCy - faceUnit * 0.06 && qy > py + 0.0042) {
-            break;
-          }
-        } else if (
-          py < foreheadHairlineY &&
-          qy > py + 0.0042 &&
-          (qz >= pz - 0.0012 || py < earCy - faceUnit * 0.15)
+        if (
+          detachedCount > 16 &&
+          isDetachedM[mNext] === 1 &&
+          Math.abs(samples[scalpTriIdx[mNext]].ny) > 0.82
         ) {
           break;
         }
 
-        // Gender-neutral Short-Hair & Swept-Temple Behind-the-Ear Termination Heuristic:
-        // On short/nape-length haircuts (`earTuckLengthFactor < 0.38`) OR braided busts with neat swept-back temples (`templeIsShortSwept`),
-        // lateral temple locks sweep backward behind the ear to the occipital gather without shooting out as stray long strands!
-        if ((earTuckLengthFactor < 0.38 || templeIsShortSwept) && isLateralTempleOrigin) {
-          if (isDetachedM[mCur] === 0 && isDetachedM[mNext] === 1) {
-            break;
-          }
-          const maxTempleArc = templeIsShortSwept
-            ? faceUnit * 0.56
-            : faceUnit * 0.34;
-          const passedBehindEar =
-            qz < earCz - earRz * (0.95 + 0.45 * templeFill);
-          const droppedBelowEarRear =
-            qz < earCz - earRz * 0.35 &&
-            qy < earCy - earRy * (templeIsShortSwept ? 1.05 : 0.78);
+        if (isTiedAttachedSeed && seedTargetHub && curStillOnAttachedScalp) {
           if (
-            (passedBehindEar && upLen + dnLen > maxTempleArc) ||
-            droppedBelowEarRear
+            qy < foreheadHairlineY - faceUnit * 0.04 &&
+            Math.abs(samples[scalpTriIdx[mNext]].ny) > 0.88
           ) {
             break;
+          }
+          if (
+            isBilateralTwinTailHubs &&
+            (px - twinTailPartX) * (qx - twinTailPartX) <= 0
+          ) {
+            break;
+          }
+          // Block forward climb onto forehead/face, while allowing full upward nape & behind-ear climb into the tie throat!
+          if (
+            qz > noseZ - faceUnit * 0.36 &&
+            py < foreheadHairlineY &&
+            qy > py + 0.0042 &&
+            qz > pz + 0.0012
+          ) {
+            break;
+          }
+          // Gather-sink convergence guard: once an attached scalp lock reaches its target gather hub basin,
+          // never let it slide away along an open cap rim or turn >90 deg away from `cuffCenter`!
+          const toCuffX = seedTargetHub.cuffCenter[0] - px;
+          const toCuffY = seedTargetHub.cuffCenter[1] - py;
+          const toCuffZ = seedTargetHub.cuffCenter[2] - pz;
+          const dPrevCuff = Math.hypot(toCuffX, toCuffY, toCuffZ);
+          const dNextCuff = Math.hypot(
+            qx - seedTargetHub.cuffCenter[0],
+            qy - seedTargetHub.cuffCenter[1],
+            qz - seedTargetHub.cuffCenter[2]
+          );
+          const stepToCuffDot =
+            (qx - px) * toCuffX + (qy - py) * toCuffY + (qz - pz) * toCuffZ;
+          if (
+            dPrevCuff <=
+              Math.max(faceUnit * 0.42, seedTargetHub.outerRadius * 2.85) &&
+            (dNextCuff > dPrevCuff + faceUnit * 0.0005 || stepToCuffDot <= 0)
+          ) {
+            break;
+          }
+          if (cranialPolarityDirections) {
+            const polYSeed =
+              cranialPolarityDirections[scalpActivePos[mSeed] * 3 + 1];
+            const polYNext =
+              cranialPolarityDirections[scalpActivePos[mNext] * 3 + 1];
+            if (
+              pz < cranCz + cranRz * 0.05 &&
+              Math.abs(polYSeed) > 0.22 &&
+              Math.abs(polYNext) > 0.22 &&
+              polYSeed * polYNext < -0.05
+            ) {
+              break;
+            }
+          }
+        } else if (!stepTunneled) {
+          // Allow front-to-back swept pompadours (`Tripo`) and supra-auricular S-arches (`gitl hair.glb`)
+          // to arch upward whenever sweeping BACKWARD (`qz < pz - 0.0012`) above `earCy - faceUnit * 0.15`;
+          // block upward climb on lower hanging hair (`py < chinY`) or forward-moving face locks!
+          if (py < chinY && qy > py + 0.0042) {
+            break;
+          }
+          if (isShortHaircut) {
+            if (py < earCy - faceUnit * 0.06 && qy > py + 0.0042) {
+              break;
+            }
+          } else if (
+            py < foreheadHairlineY &&
+            qy > py + 0.0042 &&
+            (qz >= pz - 0.0012 || py < earCy - faceUnit * 0.15)
+          ) {
+            break;
+          }
+
+          // Gender-neutral Short-Hair & Swept-Temple Behind-the-Ear Termination Heuristic:
+          // On short/nape-length haircuts (`earTuckLengthFactor < 0.38`) OR braided busts with neat swept-back temples (`templeIsShortSwept`),
+          // lateral temple locks sweep backward behind the ear to the occipital gather without shooting out as stray long strands!
+          if (
+            !hasTiedGatherHubs &&
+            (earTuckLengthFactor < 0.38 || templeIsShortSwept) &&
+            isLateralTempleOrigin
+          ) {
+            if (isDetachedM[mCur] === 0 && isDetachedM[mNext] === 1) {
+              break;
+            }
+            const maxTempleArc = templeIsShortSwept
+              ? faceUnit * 0.56
+              : faceUnit * 0.34;
+            const passedBehindEar =
+              qz < earCz - earRz * (0.95 + 0.45 * templeFill);
+            const droppedBelowEarRear =
+              qz < earCz - earRz * 0.35 &&
+              qy < earCy - earRy * (templeIsShortSwept ? 1.05 : 0.78);
+            if (
+              (passedBehindEar && upLen + dnLen > maxTempleArc) ||
+              droppedBelowEarRear
+            ) {
+              break;
+            }
           }
         }
 
         // Stop cleanly at sharp sculpted tuft step-offs on short multi-tuft hair,
         // while allowing long behind-the-ear tucked locks and alternating detached braid lobes / cuff transitions to continue smoothly!
-        const sPrevTri = samples[scalpTriIdx[mCur]];
-        const sNextTri = samples[scalpTriIdx[mNext]];
-        const rawNormDot =
-          sPrevTri.nx * sNextTri.nx +
-          sPrevTri.ny * sNextTri.ny +
-          sPrevTri.nz * sNextTri.nz;
-        const proxyNormDot =
-          sPrevTri.pnx * sNextTri.pnx +
-          sPrevTri.pny * sNextTri.pny +
-          sPrevTri.pnz * sNextTri.pnz;
-        const isDetachedStep =
-          isDetachedM[mCur] === 1 || isDetachedM[mNext] === 1;
-        if (isDetachedStep) {
-          if (proxyNormDot < -0.25) {
+        if (!stepTunneled) {
+          const sPrevTri = samples[scalpTriIdx[mCur]];
+          const sNextTri = samples[scalpTriIdx[mNext]];
+          const rawNormDot =
+            sPrevTri.nx * sNextTri.nx +
+            sPrevTri.ny * sNextTri.ny +
+            sPrevTri.nz * sNextTri.nz;
+          const proxyNormDot =
+            sPrevTri.pnx * sNextTri.pnx +
+            sPrevTri.pny * sNextTri.pny +
+            sPrevTri.pnz * sNextTri.pnz;
+          const isDetachedStep =
+            isDetachedM[mCur] === 1 || isDetachedM[mNext] === 1;
+          if (isDetachedStep) {
+            if (
+              proxyNormDot < -0.25 ||
+              (rawNormDot < 0.32 &&
+                Math.abs(Math.abs(sPrevTri.ny) - Math.abs(sNextTri.ny)) > 0.45)
+            ) {
+              break;
+            }
+          } else if (isTiedAttachedSeed || earTuckLengthFactor > 0.45) {
+            if (
+              rawNormDot < 0.05 &&
+              proxyNormDot < 0.18 &&
+              sNextTri.cavity > 0.52
+            ) {
+              break;
+            }
+          } else if (rawNormDot < 0.08 && sNextTri.cavity > 0.48) {
             break;
           }
-        } else if (earTuckLengthFactor > 0.45) {
-          if (
-            rawNormDot < 0.05 &&
-            proxyNormDot < 0.18 &&
-            sNextTri.cavity > 0.52
-          ) {
-            break;
-          }
-        } else if (rawNormDot < 0.08 && sNextTri.cavity > 0.48) {
-          break;
         }
 
         if (dnCount >= 14) {
@@ -1882,13 +2264,15 @@ export function extractMacroLocks(
         const dnDot = nfx * dx + nfy * dy + nfz * dz;
         const allowBraidWeaveTurnDn =
           isDetachedM[mNext] === 1 && nfy < -0.14 && dnDot > -0.26;
-        if (dnDot < 0.18 && !allowBraidWeaveTurnDn) {
+        if (!stepTunneled && dnDot < 0.18 && !allowBraidWeaveTurnDn) {
           break;
         }
 
-        dx = dx * 0.28 + nfx * 0.72;
-        dy = dy * 0.28 + nfy * 0.72;
-        dz = dz * 0.28 + nfz * 0.72;
+        const blendNew = stepTunneled ? 0.85 : 0.72;
+        const blendOld = 1 - blendNew;
+        dx = dx * blendOld + nfx * blendNew;
+        dy = dy * blendOld + nfy * blendNew;
+        dz = dz * blendOld + nfz * blendNew;
         const dl = Math.hypot(dx, dy, dz) || 1;
         dx /= dl;
         dy /= dl;
@@ -1902,6 +2286,14 @@ export function extractMacroLocks(
 
     const nPts = upCount + 1 + dnCount;
     if (nPts < 2) {
+      if (isDetachedM[mSeed] === 1 && detachedCount > 12) {
+        return {
+          pts: new Float32Array(0),
+          triIndices: new Int32Array(0),
+          nPts: 0,
+          arcLength: 0,
+        };
+      }
       // Micro-tuft fallback: short local lock segment aligned with `mSeed`'s tangent flow
       const halfSpan = Math.max(
         0.009,
@@ -1948,6 +2340,39 @@ export function extractMacroLocks(
       writePtr++;
     }
 
+    // Round out cranial-to-detached cuff tunnel transitions with 3 local C2 smoothing passes so the tie arch & first weave lobe never bend sharply
+    if (hasTiedGatherHubs && nPts >= 5) {
+      let transIdx = -1;
+      for (let i = 1; i < nPts; i++) {
+        if (isDetachedM[triIndices[i]] !== isDetachedM[triIndices[i - 1]]) {
+          transIdx = i;
+          break;
+        }
+      }
+      if (transIdx > 0) {
+        const iLo = Math.max(1, transIdx - 4);
+        const iHi = Math.min(nPts - 2, transIdx + 4);
+        const tmpPts = pts.slice();
+        for (let pass = 0; pass < 3; pass++) {
+          tmpPts.set(pts);
+          for (let i = iLo; i <= iHi; i++) {
+            pts[i * 3] =
+              tmpPts[(i - 1) * 3] * 0.28 +
+              tmpPts[i * 3] * 0.44 +
+              tmpPts[(i + 1) * 3] * 0.28;
+            pts[i * 3 + 1] =
+              tmpPts[(i - 1) * 3 + 1] * 0.28 +
+              tmpPts[i * 3 + 1] * 0.44 +
+              tmpPts[(i + 1) * 3 + 1] * 0.28;
+            pts[i * 3 + 2] =
+              tmpPts[(i - 1) * 3 + 2] * 0.28 +
+              tmpPts[i * 3 + 2] * 0.44 +
+              tmpPts[(i + 1) * 3 + 2] * 0.28;
+          }
+        }
+      }
+    }
+
     let arcLength = 0;
     let flowAlignSum = 0;
     for (let i = 1; i < nPts; i++) {
@@ -1963,7 +2388,8 @@ export function extractMacroLocks(
       if (
         cranialPolarityDirections &&
         !isDetachedM[mSeg] &&
-        samples[scalpTriIdx[mSeg]].py >= chinY
+        samples[scalpTriIdx[mSeg]].py >=
+          (hasTiedGatherHubs ? chinY - faceUnit * 0.55 : chinY)
       ) {
         const aSeg = scalpActivePos[mSeg];
         flowAlignSum +=
@@ -2000,6 +2426,9 @@ export function extractMacroLocks(
     if (earTuckLengthFactor > 0.42 && hasEarCutoutBoundary[m] === 1) continue;
     const t = scalpTriIdx[m];
     const s = samples[t];
+    if (isDetachedM[m] === 1 && Math.abs(s.ny) > 0.82 && detachedCount > 16) {
+      continue;
+    }
     const fx = lockFlow[m * 3];
     const fy = lockFlow[m * 3 + 1];
     const fz = lockFlow[m * 3 + 2];
@@ -2102,11 +2531,13 @@ export function extractMacroLocks(
     if (triMinDistSq[mTip] <= tipMinUncoveredSq) continue;
     const traced = traceBidirectionalLock(mTip);
     const reqPrimaryLen =
-      isDetachedM[mTip] === 1
-        ? 0.036
-        : templeIsShortSwept
-          ? Math.max(0.055, faceUnit * 0.18)
-          : minPrimaryLockLen;
+      isBilateralTwinTailHubs && isDetachedM[mTip] === 1
+        ? Math.max(0.095, faceUnit * 0.34)
+        : isDetachedM[mTip] === 1 || hasTiedGatherHubs
+          ? 0.036
+          : templeIsShortSwept
+            ? Math.max(0.055, faceUnit * 0.18)
+            : minPrimaryLockLen;
     if (traced.arcLength < reqPrimaryLen) continue;
     rawLocks.push(traced);
     markCoverage(traced);
@@ -2123,10 +2554,18 @@ export function extractMacroLocks(
     for (let m = 0; m < M; m++) {
       const d2 = triMinDistSq[m];
       if (d2 <= targetCoverDistSq) continue;
+      const sm = samples[scalpTriIdx[m]];
+      if (
+        isDetachedM[m] === 1 &&
+        Math.abs(sm.ny) > 0.82 &&
+        detachedCount > 16
+      ) {
+        continue;
+      }
       const cappedD2 = Math.min(0.16, d2);
       const crownPriority =
         1 +
-        0.22 * samples[scalpTriIdx[m]].yNorm +
+        0.22 * sm.yNorm +
         0.18 * earCutoutWeight[m] +
         (isDetachedM[m] === 1 ? 0.24 : 0);
       const score = cappedD2 * crownPriority;
@@ -2139,17 +2578,19 @@ export function extractMacroLocks(
     if (worstM === -1) break;
 
     const traced = traceBidirectionalLock(worstM);
-    // Preserve genuine braid weave lobes, lower brush tufts, and swept-back temple locks while rejecting micro-stubs on loose hair
+    // Preserve genuine braid weave lobes, lower brush tufts, tied crown/behind-ear/nape gather locks, and swept-back temple locks
     const minReqPhase2 =
-      isDetachedM[worstM] === 1
-        ? 0.034
-        : isShortHaircut
+      isBilateralTwinTailHubs && isDetachedM[worstM] === 1
+        ? Math.max(0.095, faceUnit * 0.34)
+        : isDetachedM[worstM] === 1 || hasTiedGatherHubs
           ? 0.032
-          : templeIsShortSwept
-            ? Math.max(0.055, faceUnit * 0.18)
-            : earTuckLengthFactor > 0.5
-              ? minPhase2LongLockLen
-              : 0.032;
+          : isShortHaircut
+            ? 0.032
+            : templeIsShortSwept
+              ? Math.max(0.055, faceUnit * 0.18)
+              : earTuckLengthFactor > 0.5
+                ? minPhase2LongLockLen
+                : 0.032;
     if (traced.arcLength < minReqPhase2) {
       triMinDistSq[worstM] = 0;
       continue;
@@ -2166,8 +2607,950 @@ export function extractMacroLocks(
     return { locks: [], triangleLockIds };
   }
 
-  // Resample every traced Macro-Lock to 40 high-resolution stations FIRST so lock IDs 0..K-1 capture fine ear & dome curvature!
-  const stationCount = 40;
+  // Biological Scalp-to-Plume Lock Welding:
+  // On styled collected hairstyles (`hasTiedGatherHubs`), tail and braid volume is supplied 100% by hair growing from
+  // cranial scalp roots and swept under tension over the convex skull — zero mid-air floating braid/tail roots and
+  // zero pre-pinched holes!
+  if (hasTiedGatherHubs && tiedGatherHubs && tiedGatherHubs.length > 0) {
+    const computeRawLockArc = (pts: Float32Array, nPts: number): number => {
+      let acc = 0;
+      for (let i = 1; i < nPts; i++) {
+        acc += Math.hypot(
+          pts[i * 3] - pts[(i - 1) * 3],
+          pts[i * 3 + 1] - pts[(i - 1) * 3 + 1],
+          pts[i * 3 + 2] - pts[(i - 1) * 3 + 2]
+        );
+      }
+      return acc;
+    };
+
+    const evalLockUnitTangent = (
+      pts: Float32Array,
+      nPts: number,
+      idx: number
+    ): [number, number, number] => {
+      const i0 = Math.max(0, idx - 2);
+      const i1 = Math.min(nPts - 1, idx + 2);
+      let tx = pts[i1 * 3] - pts[i0 * 3];
+      let ty = pts[i1 * 3 + 1] - pts[i0 * 3 + 1];
+      let tz = pts[i1 * 3 + 2] - pts[i0 * 3 + 2];
+      const tl = Math.hypot(tx, ty, tz) || 1;
+      return [tx / tl, ty / tl, tz / tl];
+    };
+
+    const spliceWithHermiteBridge = (
+      upLock: RawTracedLock,
+      rawUpEndIdx: number,
+      dnLock: RawTracedLock,
+      rawDnStartIdx: number,
+      hub?: (typeof tiedGatherHubs)[number]
+    ): RawTracedLock => {
+      let upEndIdx = rawUpEndIdx;
+      let dnStartIdx = rawDnStartIdx;
+
+      if (hub) {
+        // Across a gathered tie throat (`Pass W2`), trim `upEndIdx` strictly upstream of `hub.cuffCenter`
+        // so the cranial segment monotonically approaches the tie, and advance `dnStartIdx` ~1.15 * outerRadius
+        // downstream along the upper plume so the downward arch turns smoothly without a hairpin V-kink!
+        const axSrc = hub.exitFlowDir ?? hub.outSkullDir;
+        const axL = Math.hypot(axSrc[0], axSrc[1], axSrc[2]) || 1;
+        const axX = axSrc[0] / axL;
+        const axY = axSrc[1] / axL;
+        const axZ = axSrc[2] / axL;
+
+        const outSrc = hub.outSkullDir;
+        const outL = Math.hypot(outSrc[0], outSrc[1], outSrc[2]) || 1;
+        const outX = outSrc[0] / outL;
+        const outY = outSrc[1] / outL;
+        const outZ = outSrc[2] / outL;
+
+        const minUpIdx = Math.max(1, Math.min(2, rawUpEndIdx));
+        const basinR = Math.max(faceUnit * 0.36, hub.outerRadius * 2.6);
+        while (upEndIdx > minUpIdx) {
+          const cx = upLock.pts[upEndIdx * 3];
+          const cy = upLock.pts[upEndIdx * 3 + 1];
+          const cz = upLock.pts[upEndIdx * 3 + 2];
+          const px = upLock.pts[(upEndIdx - 1) * 3];
+          const py = upLock.pts[(upEndIdx - 1) * 3 + 1];
+          const pz = upLock.pts[(upEndIdx - 1) * 3 + 2];
+          const dCur = Math.hypot(
+            cx - hub.cuffCenter[0],
+            cy - hub.cuffCenter[1],
+            cz - hub.cuffCenter[2]
+          );
+          const dPrev = Math.hypot(
+            px - hub.cuffCenter[0],
+            py - hub.cuffCenter[1],
+            pz - hub.cuffCenter[2]
+          );
+          const sSkullCur =
+            (cx - hub.cuffCenter[0]) * outX +
+            (cy - hub.cuffCenter[1]) * outY +
+            (cz - hub.cuffCenter[2]) * outZ;
+          if (
+            dCur < hub.outerRadius * 0.68 ||
+            sSkullCur > -hub.outerRadius * 0.08 ||
+            (dPrev < basinR && dCur > dPrev - 1e-4)
+          ) {
+            upEndIdx--;
+            continue;
+          }
+          break;
+        }
+
+        const maxDnAdvance = Math.min(dnLock.nPts - 3, rawDnStartIdx + 10);
+        while (dnStartIdx < maxDnAdvance) {
+          const dx = dnLock.pts[dnStartIdx * 3] - hub.cuffCenter[0];
+          const dy = dnLock.pts[dnStartIdx * 3 + 1] - hub.cuffCenter[1];
+          const dz = dnLock.pts[dnStartIdx * 3 + 2] - hub.cuffCenter[2];
+          const dCur = Math.hypot(dx, dy, dz);
+          const sCur = dx * axX + dy * axY + dz * axZ;
+          if (dCur < hub.outerRadius * 1.15 || sCur < hub.outerRadius * 0.78) {
+            dnStartIdx++;
+            continue;
+          }
+          break;
+        }
+
+        // Build transverse clock-face basis `(uH, vH)` around `hub.cuffCenter`
+        let vHx = -axY * axX;
+        let vHy = 1 - axY * axY;
+        let vHz = -axY * axZ;
+        let vHl = Math.hypot(vHx, vHy, vHz);
+        if (vHl < 1e-4) {
+          vHx = 0;
+          vHy = 0;
+          vHz = 1;
+          vHl = 1;
+        }
+        vHx /= vHl;
+        vHy /= vHl;
+        vHz /= vHl;
+        const uHx = vHy * axZ - vHz * axY;
+        const uHy = vHz * axX - vHx * axZ;
+        const uHz = vHx * axY - vHy * axX;
+
+        const p0x = upLock.pts[upEndIdx * 3];
+        const p0y = upLock.pts[upEndIdx * 3 + 1];
+        const p0z = upLock.pts[upEndIdx * 3 + 2];
+        const p1x = dnLock.pts[dnStartIdx * 3];
+        const p1y = dnLock.pts[dnStartIdx * 3 + 1];
+        const p1z = dnLock.pts[dnStartIdx * 3 + 2];
+
+        // Azimuth-preserving throat waypoint `W_tie` centered inside the natural gathered bundle throat
+        const r0x = p0x - hub.cuffCenter[0];
+        const r0y = p0y - hub.cuffCenter[1];
+        const r0z = p0z - hub.cuffCenter[2];
+        const r1x = p1x - hub.cuffCenter[0];
+        const r1y = p1y - hub.cuffCenter[1];
+        const r1z = p1z - hub.cuffCenter[2];
+        let uOff =
+          (r0x * uHx + r0y * uHy + r0z * uHz) * 0.45 +
+          (r1x * uHx + r1y * uHy + r1z * uHz) * 0.55;
+        let vOff =
+          (r0x * vHx + r0y * vHy + r0z * vHz) * 0.45 +
+          (r1x * vHx + r1y * vHy + r1z * vHz) * 0.55;
+        const offMag = Math.hypot(uOff, vOff);
+        const maxThroatR = Math.max(
+          0.003,
+          Math.min(hub.innerRadius * 0.78, hub.outerRadius * 0.46)
+        );
+        if (offMag > maxThroatR && offMag > 1e-6) {
+          const sR = maxThroatR / offMag;
+          uOff *= sR;
+          vOff *= sR;
+        }
+
+        const wx = hub.cuffCenter[0] + uHx * uOff + vHx * vOff;
+        const wy = hub.cuffCenter[1] + uHy * uOff + vHy * vOff;
+        const wz = hub.cuffCenter[2] + uHz * uOff + vHz * vOff;
+
+        const [rawT0x, rawT0y, rawT0z] = evalLockUnitTangent(
+          upLock.pts,
+          upLock.nPts,
+          upEndIdx
+        );
+        const [rawT1x, rawT1y, rawT1z] = evalLockUnitTangent(
+          dnLock.pts,
+          dnLock.nPts,
+          dnStartIdx
+        );
+
+        const c0x = wx - p0x;
+        const c0y = wy - p0y;
+        const c0z = wz - p0z;
+        const chord0 = Math.hypot(c0x, c0y, c0z) || 1e-4;
+        const d0x = c0x / chord0;
+        const d0y = c0y / chord0;
+        const d0z = c0z / chord0;
+
+        const c1x = p1x - wx;
+        const c1y = p1y - wy;
+        const c1z = p1z - wz;
+        const chord1 = Math.hypot(c1x, c1y, c1z) || 1e-4;
+        const d1x = c1x / chord1;
+        const d1y = c1y / chord1;
+        const d1z = c1z / chord1;
+
+        // Forward-aligned endpoint & throat tangents so `p0 -> W_tie -> p1` forms a single smooth arch
+        let t0x = rawT0x * 0.52 + d0x * 0.48;
+        let t0y = rawT0y * 0.52 + d0y * 0.48;
+        let t0z = rawT0z * 0.52 + d0z * 0.48;
+        const t0l = Math.hypot(t0x, t0y, t0z) || 1;
+        t0x /= t0l;
+        t0y /= t0l;
+        t0z /= t0l;
+
+        let twx = d0x * 0.44 + d1x * 0.44 + axX * 0.24;
+        let twy = d0y * 0.44 + d1y * 0.44 + axY * 0.24;
+        let twz = d0z * 0.44 + d1z * 0.44 + axZ * 0.24;
+        const twl = Math.hypot(twx, twy, twz) || 1;
+        twx /= twl;
+        twy /= twl;
+        twz /= twl;
+
+        let t1x = rawT1x * 0.64 + d1x * 0.36;
+        let t1y = rawT1y * 0.64 + d1y * 0.36;
+        let t1z = rawT1z * 0.64 + d1z * 0.36;
+        const t1l = Math.hypot(t1x, t1y, t1z) || 1;
+        t1x /= t1l;
+        t1y /= t1l;
+        t1z /= t1l;
+
+        const spanPts = 5;
+        const bridgeMidPts = spanPts + 1 + spanPts;
+        const upCount = upEndIdx + 1;
+        const dnCount = dnLock.nPts - dnStartIdx;
+        const totalPts = upCount + bridgeMidPts + dnCount;
+        const mergedPts = new Float32Array(totalPts * 3);
+        const mergedTris = new Int32Array(totalPts);
+
+        mergedPts.set(upLock.pts.subarray(0, upCount * 3), 0);
+        mergedTris.set(upLock.triIndices.subarray(0, upCount), 0);
+
+        let wPtr = upCount;
+        const upTri = upLock.triIndices[upEndIdx];
+        const dnTri = dnLock.triIndices[dnStartIdx];
+        const upA = scalpActivePos[upTri];
+        const cranFloorR =
+          Math.hypot(
+            (inferredRootPositions[upA * 3] - cranCx) / cranRx,
+            (inferredRootPositions[upA * 3 + 1] - cranCy) / cranRy,
+            (inferredRootPositions[upA * 3 + 2] - cranCz) / cranRz
+          ) + 0.012;
+
+        const hLen0 = THREE.MathUtils.clamp(
+          chord0 * 0.38,
+          0.003,
+          Math.max(0.05, faceUnit * 0.24)
+        );
+        for (let b = 1; b <= spanPts; b++) {
+          const u = b / (spanPts + 1);
+          const u2 = u * u;
+          const u3 = u2 * u;
+          const h00 = 2 * u3 - 3 * u2 + 1;
+          const h10 = u3 - 2 * u2 + u;
+          const h01 = -2 * u3 + 3 * u2;
+          const h11 = u3 - u2;
+          let bx =
+            h00 * p0x +
+            h10 * (t0x * hLen0) +
+            h01 * wx +
+            h11 * (twx * hLen0);
+          let by =
+            h00 * p0y +
+            h10 * (t0y * hLen0) +
+            h01 * wy +
+            h11 * (twy * hLen0);
+          let bz =
+            h00 * p0z +
+            h10 * (t0z * hLen0) +
+            h01 * wz +
+            h11 * (twz * hLen0);
+
+          if (u < 0.8) {
+            const fade = 1 - smoothstepMacro(0.2, 0.8, u);
+            const rx = (bx - cranCx) / cranRx;
+            const ry = (by - cranCy) / cranRy;
+            const rz = (bz - cranCz) / cranRz;
+            const q = Math.hypot(rx, ry, rz);
+            const minQ = Math.min(1.015, cranFloorR * (1 - 0.1 * u));
+            if (q > 1e-5 && q < minQ) {
+              const sOut = 1 + (minQ / q - 1) * fade;
+              bx = cranCx + rx * sOut * cranRx;
+              by = cranCy + ry * sOut * cranRy;
+              bz = cranCz + rz * sOut * cranRz;
+            }
+          }
+
+          mergedPts[wPtr * 3] = bx;
+          mergedPts[wPtr * 3 + 1] = by;
+          mergedPts[wPtr * 3 + 2] = bz;
+          mergedTris[wPtr] = upTri;
+          wPtr++;
+        }
+
+        // Exact throat waypoint `W_tie`
+        mergedPts[wPtr * 3] = wx;
+        mergedPts[wPtr * 3 + 1] = wy;
+        mergedPts[wPtr * 3 + 2] = wz;
+        mergedTris[wPtr] = dnTri;
+        wPtr++;
+
+        const hLen1 = THREE.MathUtils.clamp(
+          chord1 * 0.38,
+          0.003,
+          Math.max(0.05, faceUnit * 0.24)
+        );
+        for (let b = 1; b <= spanPts; b++) {
+          const u = b / (spanPts + 1);
+          const u2 = u * u;
+          const u3 = u2 * u;
+          const h00 = 2 * u3 - 3 * u2 + 1;
+          const h10 = u3 - 2 * u2 + u;
+          const h01 = -2 * u3 + 3 * u2;
+          const h11 = u3 - u2;
+          mergedPts[wPtr * 3] =
+            h00 * wx +
+            h10 * (twx * hLen1) +
+            h01 * p1x +
+            h11 * (t1x * hLen1);
+          mergedPts[wPtr * 3 + 1] =
+            h00 * wy +
+            h10 * (twy * hLen1) +
+            h01 * p1y +
+            h11 * (t1y * hLen1);
+          mergedPts[wPtr * 3 + 2] =
+            h00 * wz +
+            h10 * (twz * hLen1) +
+            h01 * p1z +
+            h11 * (t1z * hLen1);
+          mergedTris[wPtr] = dnTri;
+          wPtr++;
+        }
+
+        mergedPts.set(
+          dnLock.pts.subarray(dnStartIdx * 3, dnLock.nPts * 3),
+          wPtr * 3
+        );
+        mergedTris.set(
+          dnLock.triIndices.subarray(dnStartIdx, dnLock.nPts),
+          wPtr
+        );
+
+        // Gentle flexural relaxation across the arch so scalp -> tie -> plume curvature stays elevated & silky
+        if (totalPts >= 8) {
+          const sLo = Math.max(1, upCount - 3);
+          const sHi = Math.min(totalPts - 2, upCount + bridgeMidPts + 3);
+          const tmpWeld = mergedPts.slice();
+          for (let pass = 0; pass < 2; pass++) {
+            tmpWeld.set(mergedPts);
+            for (let k = sLo; k <= sHi; k++) {
+              mergedPts[k * 3] =
+                tmpWeld[(k - 1) * 3] * 0.18 +
+                tmpWeld[k * 3] * 0.64 +
+                tmpWeld[(k + 1) * 3] * 0.18;
+              mergedPts[k * 3 + 1] =
+                tmpWeld[(k - 1) * 3 + 1] * 0.18 +
+                tmpWeld[k * 3 + 1] * 0.64 +
+                tmpWeld[(k + 1) * 3 + 1] * 0.18;
+              mergedPts[k * 3 + 2] =
+                tmpWeld[(k - 1) * 3 + 2] * 0.18 +
+                tmpWeld[k * 3 + 2] * 0.64 +
+                tmpWeld[(k + 1) * 3 + 2] * 0.18;
+            }
+          }
+        }
+
+        return {
+          pts: mergedPts,
+          triIndices: mergedTris,
+          nPts: totalPts,
+          arcLength: computeRawLockArc(mergedPts, totalPts),
+        };
+      }
+
+      // Trim trailing stations or leading stations if intra-plume segments slightly overlap
+      const minUpEnd = Math.max(1, Math.floor(rawUpEndIdx * 0.45));
+      const maxDnStart = Math.min(dnLock.nPts - 2, rawDnStartIdx + 5);
+
+      for (let trimIter = 0; trimIter < 10; trimIter++) {
+        const p0xT = upLock.pts[upEndIdx * 3];
+        const p0yT = upLock.pts[upEndIdx * 3 + 1];
+        const p0zT = upLock.pts[upEndIdx * 3 + 2];
+        const p1xT = dnLock.pts[dnStartIdx * 3];
+        const p1yT = dnLock.pts[dnStartIdx * 3 + 1];
+        const p1zT = dnLock.pts[dnStartIdx * 3 + 2];
+        const gx = p1xT - p0xT;
+        const gy = p1yT - p0yT;
+        const gz = p1zT - p0zT;
+        const gLen = Math.hypot(gx, gy, gz);
+        if (gLen < 0.002) break;
+        const [utx, uty, utz] = evalLockUnitTangent(
+          upLock.pts,
+          upLock.nPts,
+          upEndIdx
+        );
+        const [dtx, dty, dtz] = evalLockUnitTangent(
+          dnLock.pts,
+          dnLock.nPts,
+          dnStartIdx
+        );
+        const fwd0 = (gx * utx + gy * uty + gz * utz) / gLen;
+        const fwd1 = (gx * dtx + gy * dty + gz * dtz) / gLen;
+        if (fwd0 < 0.15 && upEndIdx > minUpEnd) {
+          upEndIdx--;
+          continue;
+        }
+        if (fwd1 < 0.08 && dnStartIdx < maxDnStart) {
+          dnStartIdx++;
+          continue;
+        }
+        break;
+      }
+
+      const upCount = upEndIdx + 1;
+      const dnCount = dnLock.nPts - dnStartIdx;
+      const p0x = upLock.pts[upEndIdx * 3];
+      const p0y = upLock.pts[upEndIdx * 3 + 1];
+      const p0z = upLock.pts[upEndIdx * 3 + 2];
+      const p1x = dnLock.pts[dnStartIdx * 3];
+      const p1y = dnLock.pts[dnStartIdx * 3 + 1];
+      const p1z = dnLock.pts[dnStartIdx * 3 + 2];
+
+      const [t0x, t0y, t0z] = evalLockUnitTangent(
+        upLock.pts,
+        upLock.nPts,
+        upEndIdx
+      );
+      const [t1x, t1y, t1z] = evalLockUnitTangent(
+        dnLock.pts,
+        dnLock.nPts,
+        dnStartIdx
+      );
+
+      const chord = Math.hypot(p1x - p0x, p1y - p0y, p1z - p0z);
+      const bridgeMidPts = chord > 0.005 ? 6 : chord > 0.0015 ? 2 : 0;
+      const handleLen = THREE.MathUtils.clamp(
+        chord * 0.4,
+        0.003,
+        Math.max(0.042, faceUnit * 0.22)
+      );
+      const m0x = t0x * handleLen;
+      const m0y = t0y * handleLen;
+      const m0z = t0z * handleLen;
+      const m1x = t1x * handleLen;
+      const m1y = t1y * handleLen;
+      const m1z = t1z * handleLen;
+
+      const totalPts = upCount + bridgeMidPts + dnCount;
+      const mergedPts = new Float32Array(totalPts * 3);
+      const mergedTris = new Int32Array(totalPts);
+
+      mergedPts.set(upLock.pts.subarray(0, upCount * 3), 0);
+      mergedTris.set(upLock.triIndices.subarray(0, upCount), 0);
+
+      let wPtr = upCount;
+      const upTri = upLock.triIndices[upEndIdx];
+      const dnTri = dnLock.triIndices[dnStartIdx];
+      const upA = scalpActivePos[upTri];
+      const cranFloorR =
+        Math.hypot(
+          (inferredRootPositions[upA * 3] - cranCx) / cranRx,
+          (inferredRootPositions[upA * 3 + 1] - cranCy) / cranRy,
+          (inferredRootPositions[upA * 3 + 2] - cranCz) / cranRz
+        ) + 0.015;
+
+      for (let b = 1; b <= bridgeMidPts; b++) {
+        const u = b / (bridgeMidPts + 1);
+        const u2 = u * u;
+        const u3 = u2 * u;
+        const h00 = 2 * u3 - 3 * u2 + 1;
+        const h10 = u3 - 2 * u2 + u;
+        const h01 = -2 * u3 + 3 * u2;
+        const h11 = u3 - u2;
+        let bx = h00 * p0x + h10 * m0x + h01 * p1x + h11 * m1x;
+        let by = h00 * p0y + h10 * m0y + h01 * p1y + h11 * m1y;
+        let bz = h00 * p0z + h10 * m0z + h01 * p1z + h11 * m1z;
+
+        // Keep cranial departure half of the sweep curve outside the convex skull ellipsoid
+        if (u <= 0.55) {
+          const rx = (bx - cranCx) / cranRx;
+          const ry = (by - cranCy) / cranRy;
+          const rz = (bz - cranCz) / cranRz;
+          const q = Math.hypot(rx, ry, rz);
+          const minQ = Math.min(1.02, cranFloorR * (1 - 0.12 * u));
+          if (q > 1e-5 && q < minQ) {
+            const sOut = minQ / q;
+            bx = cranCx + rx * sOut * cranRx;
+            by = cranCy + ry * sOut * cranRy;
+            bz = cranCz + rz * sOut * cranRz;
+          }
+        }
+
+        mergedPts[wPtr * 3] = bx;
+        mergedPts[wPtr * 3 + 1] = by;
+        mergedPts[wPtr * 3 + 2] = bz;
+        mergedTris[wPtr] = u < 0.5 ? upTri : dnTri;
+        wPtr++;
+      }
+
+      mergedPts.set(
+        dnLock.pts.subarray(dnStartIdx * 3, dnLock.nPts * 3),
+        wPtr * 3
+      );
+      mergedTris.set(
+        dnLock.triIndices.subarray(dnStartIdx, dnLock.nPts),
+        wPtr
+      );
+
+      if (totalPts >= 6) {
+        const sLo = Math.max(1, upCount - 4);
+        const sHi = Math.min(totalPts - 2, upCount + bridgeMidPts + 4);
+        const tmpWeld = mergedPts.slice();
+        for (let pass = 0; pass < 3; pass++) {
+          tmpWeld.set(mergedPts);
+          for (let k = sLo; k <= sHi; k++) {
+            mergedPts[k * 3] =
+              tmpWeld[(k - 1) * 3] * 0.27 +
+              tmpWeld[k * 3] * 0.46 +
+              tmpWeld[(k + 1) * 3] * 0.27;
+            mergedPts[k * 3 + 1] =
+              tmpWeld[(k - 1) * 3 + 1] * 0.27 +
+              tmpWeld[k * 3 + 1] * 0.46 +
+              tmpWeld[(k + 1) * 3 + 1] * 0.27;
+            mergedPts[k * 3 + 2] =
+              tmpWeld[(k - 1) * 3 + 2] * 0.27 +
+              tmpWeld[k * 3 + 2] * 0.46 +
+              tmpWeld[(k + 1) * 3 + 2] * 0.27;
+          }
+        }
+      }
+
+      return {
+        pts: mergedPts,
+        triIndices: mergedTris,
+        nPts: totalPts,
+        arcLength: computeRawLockArc(mergedPts, totalPts),
+      };
+    };
+
+    // Pass W1: Chain lower detached braid weave & brush-tuft locks upstream through upper detached plume locks
+    // so every detached lock reaches the upper plume shoulder before welding to cranial scalp roots.
+    const chainSearchR = Math.max(0.06, faceUnit * 0.36);
+    for (let hop = 0; hop < 6; hop++) {
+      let chainedAny = false;
+      for (let i = 0; i < rawLocks.length; i++) {
+        const lk = rawLocks[i];
+        if (lk.nPts < 2 || isDetachedM[lk.triIndices[0]] !== 1) continue;
+        const sx = lk.pts[0];
+        const sy = lk.pts[1];
+        const sz = lk.pts[2];
+        const hub = selectTargetGatherHub(sx);
+        if (!hub) continue;
+        const dHub = Math.hypot(
+          sx - hub.cuffCenter[0],
+          sy - hub.cuffCenter[1],
+          sz - hub.cuffCenter[2]
+        );
+        if (
+          dHub <= Math.max(faceUnit * 0.16, hub.outerRadius * 1.65) &&
+          sy >= hub.cuffCenter[1] - hub.outerRadius * 1.15
+        ) {
+          continue;
+        }
+
+        let bestUpper = -1;
+        let bestJoinK = -1;
+        let bestD2 = chainSearchR * chainSearchR;
+        for (let j = 0; j < rawLocks.length; j++) {
+          if (j === i) continue;
+          const cand = rawLocks[j];
+          if (cand.nPts < 4) continue;
+          if (
+            isBilateralTwinTailHubs &&
+            (cand.pts[0] - twinTailPartX) * (sx - twinTailPartX) < -1e-4
+          ) {
+            continue;
+          }
+          const candStartY = cand.pts[1];
+          const candStartHubD = Math.hypot(
+            cand.pts[0] - hub.cuffCenter[0],
+            cand.pts[1] - hub.cuffCenter[1],
+            cand.pts[2] - hub.cuffCenter[2]
+          );
+          if (
+            candStartY <= sy + 0.008 &&
+            candStartHubD >= dHub - 0.006
+          ) {
+            continue;
+          }
+          for (let k = 2; k < cand.nPts; k++) {
+            if (isDetachedM[cand.triIndices[k]] !== 1) continue;
+            const dx = cand.pts[k * 3] - sx;
+            const dy = cand.pts[k * 3 + 1] - sy;
+            const dz = cand.pts[k * 3 + 2] - sz;
+            const d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < bestD2) {
+              bestD2 = d2;
+              bestUpper = j;
+              bestJoinK = k;
+            }
+          }
+        }
+
+        if (bestUpper >= 0 && bestJoinK >= 1) {
+          rawLocks[i] = spliceWithHermiteBridge(
+            rawLocks[bestUpper],
+            bestJoinK,
+            lk,
+            0
+          );
+          chainedAny = true;
+        }
+      }
+      if (!chainedAny) break;
+    }
+
+    // Pass W2: Azimuth-preserving Scalp-to-Plume C2 Hermite welding around each gathered plume hub
+    const wrapAngleDelta = (a: number, b: number): number => {
+      let d = a - b;
+      while (d > Math.PI) d -= Math.PI * 2;
+      while (d < -Math.PI) d += Math.PI * 2;
+      return Math.abs(d);
+    };
+
+    const consumedMask = new Uint8Array(rawLocks.length);
+
+    for (let hi = 0; hi < tiedGatherHubs.length; hi++) {
+      const hub = tiedGatherHubs[hi];
+      const hubSideSign = hub.throatCenter[0] >= twinTailPartX ? 1 : -1;
+      const axSrc = hub.exitFlowDir ?? hub.outSkullDir;
+      let axX = axSrc[0];
+      let axY = axSrc[1];
+      let axZ = axSrc[2];
+      const axL = Math.hypot(axX, axY, axZ) || 1;
+      axX /= axL;
+      axY /= axL;
+      axZ /= axL;
+
+      // Build transverse clock-face basis `(uHub, vHub)` with `vHub` oriented toward +Y (crown-ward)
+      let vHx = -axY * axX;
+      let vHy = 1 - axY * axY;
+      let vHz = -axY * axZ;
+      let vHl = Math.hypot(vHx, vHy, vHz);
+      if (vHl < 1e-4) {
+        vHx = 0;
+        vHy = 0;
+        vHz = 1;
+        vHl = 1;
+      }
+      vHx /= vHl;
+      vHy /= vHl;
+      vHz /= vHl;
+      const uHx = vHy * axZ - vHz * axY;
+      const uHy = vHz * axX - vHx * axZ;
+      const uHz = vHx * axY - vHy * axX;
+
+      const evalHubTheta = (px: number, py: number, pz: number): number => {
+        const rx = px - hub.cuffCenter[0];
+        const ry = py - hub.cuffCenter[1];
+        const rz = pz - hub.cuffCenter[2];
+        return Math.atan2(
+          rx * vHx + ry * vHy + rz * vHz,
+          rx * uHx + ry * uHy + rz * uHz
+        );
+      };
+
+      const belongsToHubSide = (px: number): boolean =>
+        !isBilateralTwinTailHubs ||
+        (px - twinTailPartX) * hubSideSign >= 0;
+
+      interface CranialCandidate {
+        lockIdx: number;
+        departK: number;
+        theta: number;
+        isCranialOnly: boolean;
+      }
+      interface PlumeCandidate {
+        lockIdx: number;
+        enterK: number;
+        theta: number;
+      }
+
+      const cranialPool: CranialCandidate[] = [];
+      const plumeOnly: PlumeCandidate[] = [];
+      const fullPlumeTargets: PlumeCandidate[] = [];
+      const maxGatherReach = Math.max(
+        0.09,
+        faceUnit * 0.72,
+        hub.outerRadius * 4.5
+      );
+      const maxPlumeMouthR = Math.max(
+        faceUnit * 0.32,
+        hub.outerRadius * 2.45
+      );
+      const minPlumeMouthY =
+        hub.cuffCenter[1] - Math.max(faceUnit * 0.22, hub.outerRadius * 1.85);
+
+      const isAtUpperPlumeMouth = (
+        px: number,
+        py: number,
+        pz: number
+      ): boolean =>
+        py >= minPlumeMouthY &&
+        Math.hypot(
+          px - hub.cuffCenter[0],
+          py - hub.cuffCenter[1],
+          pz - hub.cuffCenter[2]
+        ) <= maxPlumeMouthR;
+
+      const evalHubMinDist = (px: number, py: number, pz: number): number =>
+        Math.min(
+          Math.hypot(
+            px - hub.cuffCenter[0],
+            py - hub.cuffCenter[1],
+            pz - hub.cuffCenter[2]
+          ),
+          Math.hypot(
+            px - hub.throatCenter[0],
+            py - hub.throatCenter[1],
+            pz - hub.throatCenter[2]
+          )
+        );
+
+      // Measure maximum downstream plume reach from `hub.cuffCenter` so short collar fragments never hijack `fullPlumeTargets`
+      let maxPlumeTipReach = 0;
+      for (let i = 0; i < rawLocks.length; i++) {
+        if (consumedMask[i]) continue;
+        const lk = rawLocks[i];
+        if (lk.nPts < 2 || !belongsToHubSide(lk.pts[0])) continue;
+        if (isDetachedM[lk.triIndices[lk.nPts - 1]] !== 1) continue;
+        const tx = lk.pts[(lk.nPts - 1) * 3];
+        const ty = lk.pts[(lk.nPts - 1) * 3 + 1];
+        const tz = lk.pts[(lk.nPts - 1) * 3 + 2];
+        const dTip = Math.hypot(
+          tx - hub.cuffCenter[0],
+          ty - hub.cuffCenter[1],
+          tz - hub.cuffCenter[2]
+        );
+        if (dTip > maxPlumeTipReach) maxPlumeTipReach = dTip;
+      }
+      const minGenuinePlumeReach = Math.max(
+        hub.outerRadius * 2.4,
+        maxPlumeTipReach * 0.35
+      );
+
+      for (let i = 0; i < rawLocks.length; i++) {
+        if (consumedMask[i]) continue;
+        const lk = rawLocks[i];
+        if (lk.nPts < 2 || !belongsToHubSide(lk.pts[0])) continue;
+
+        const startsDet = isDetachedM[lk.triIndices[0]] === 1;
+        const endsDet = isDetachedM[lk.triIndices[lk.nPts - 1]] === 1;
+
+        if (startsDet) {
+          const tipIdx3 = (lk.nPts - 1) * 3;
+          const tipReach = Math.hypot(
+            lk.pts[tipIdx3] - hub.cuffCenter[0],
+            lk.pts[tipIdx3 + 1] - hub.cuffCenter[1],
+            lk.pts[tipIdx3 + 2] - hub.cuffCenter[2]
+          );
+          if (
+            isAtUpperPlumeMouth(lk.pts[0], lk.pts[1], lk.pts[2]) &&
+            tipReach >= minGenuinePlumeReach
+          ) {
+            const th = evalHubTheta(lk.pts[0], lk.pts[1], lk.pts[2]);
+            plumeOnly.push({ lockIdx: i, enterK: 0, theta: th });
+          } else {
+            // Discard unchained lower-plume fragments or short sideways upper-collar stubs so cranial locks only weld into genuine tails/braids
+            consumedMask[i] = 1;
+          }
+        } else {
+          let lastAttachedK = lk.nPts - 1;
+          for (let k = 0; k < lk.nPts; k++) {
+            if (isDetachedM[lk.triIndices[k]] === 0) {
+              lastAttachedK = k;
+            } else {
+              break;
+            }
+          }
+          // Find the cranial station of closest approach to the gather hub (trimming any rim-deflection tail)
+          let departK = lastAttachedK;
+          let minHubDist = evalHubMinDist(
+            lk.pts[lastAttachedK * 3],
+            lk.pts[lastAttachedK * 3 + 1],
+            lk.pts[lastAttachedK * 3 + 2]
+          );
+          if (!endsDet && lastAttachedK >= 2) {
+            for (let k = 1; k <= lastAttachedK; k++) {
+              const dk = evalHubMinDist(
+                lk.pts[k * 3],
+                lk.pts[k * 3 + 1],
+                lk.pts[k * 3 + 2]
+              );
+              if (dk < minHubDist - 0.0005) {
+                minHubDist = dk;
+                departK = k;
+              }
+            }
+          }
+          const rootHubDist = evalHubMinDist(lk.pts[0], lk.pts[1], lk.pts[2]);
+          const genuinelyApproachesHub =
+            endsDet || rootHubDist > minHubDist + 0.006;
+
+          if (
+            !genuinelyApproachesHub &&
+            rootHubDist < Math.max(faceUnit * 0.28, hub.outerRadius * 2.15)
+          ) {
+            // Discard internal buried cap-shelf fragments starting right under the tie and moving away from the hub
+            consumedMask[i] = 1;
+            continue;
+          }
+
+          if (!endsDet && departK < lastAttachedK && minHubDist <= maxGatherReach) {
+            // Trim trailing rim-deflection points that moved away after reaching the gather basin
+            const trimmedCount = departK + 1;
+            rawLocks[i] = {
+              pts: lk.pts.slice(0, trimmedCount * 3),
+              triIndices: lk.triIndices.slice(0, trimmedCount),
+              nPts: trimmedCount,
+              arcLength: computeRawLockArc(lk.pts, trimmedCount),
+            };
+          }
+
+          if ((minHubDist <= maxGatherReach && genuinelyApproachesHub) || endsDet) {
+            const curLk = rawLocks[i];
+            const th = evalHubTheta(
+              curLk.pts[departK * 3],
+              curLk.pts[departK * 3 + 1],
+              curLk.pts[departK * 3 + 2]
+            );
+            cranialPool.push({
+              lockIdx: i,
+              departK,
+              theta: th,
+              isCranialOnly: !endsDet,
+            });
+          }
+          if (endsDet && lastAttachedK + 1 < lk.nPts) {
+            const tipIdx3 = (lk.nPts - 1) * 3;
+            const tipReach = Math.hypot(
+              lk.pts[tipIdx3] - hub.cuffCenter[0],
+              lk.pts[tipIdx3 + 1] - hub.cuffCenter[1],
+              lk.pts[tipIdx3 + 2] - hub.cuffCenter[2]
+            );
+            const enterK = lastAttachedK + 1;
+            const ex = lk.pts[enterK * 3];
+            const ey = lk.pts[enterK * 3 + 1];
+            const ez = lk.pts[enterK * 3 + 2];
+            if (
+              isAtUpperPlumeMouth(ex, ey, ez) &&
+              tipReach >= minGenuinePlumeReach
+            ) {
+              const thE = evalHubTheta(ex, ey, ez);
+              fullPlumeTargets.push({ lockIdx: i, enterK, theta: thE });
+            }
+          }
+        }
+      }
+
+      // 1. Weld every detached-start plume lock upstream onto an azimuthally matched cranial scalp sweep lock
+      if (plumeOnly.length > 0 && cranialPool.length > 0) {
+        const usedCranial = new Uint8Array(cranialPool.length);
+        for (let pi = 0; pi < plumeOnly.length; pi++) {
+          const pl = plumeOnly[pi];
+          let bestCi = -1;
+          let bestScore = Infinity;
+          for (let ci = 0; ci < cranialPool.length; ci++) {
+            const cr = cranialPool[ci];
+            const ang = wrapAngleDelta(cr.theta, pl.theta);
+            const reusePenalty = usedCranial[ci]
+              ? 1.35
+              : cr.isCranialOnly
+                ? 0.0
+                : 0.45;
+            const score = ang + reusePenalty;
+            if (score < bestScore) {
+              bestScore = score;
+              bestCi = ci;
+            }
+          }
+          if (bestCi >= 0) {
+            const cr = cranialPool[bestCi];
+            const welded = spliceWithHermiteBridge(
+              rawLocks[cr.lockIdx],
+              cr.departK,
+              rawLocks[pl.lockIdx],
+              pl.enterK,
+              hub
+            );
+            rawLocks[pl.lockIdx] = welded;
+            if (!usedCranial[bestCi] && cr.isCranialOnly) {
+              consumedMask[cr.lockIdx] = 1;
+            }
+            usedCranial[bestCi] = 1;
+
+            // Record this newly welded full-length lock as a downstream plume target for any remaining cranial locks
+            let newEnterK = 0;
+            for (let k = 0; k < welded.nPts; k++) {
+              if (isDetachedM[welded.triIndices[k]] === 1) {
+                newEnterK = k;
+                break;
+              }
+            }
+            fullPlumeTargets.push({
+              lockIdx: pl.lockIdx,
+              enterK: newEnterK,
+              theta: pl.theta,
+            });
+          }
+        }
+      }
+
+      // 2. Extend every remaining collected cranial-only sweep lock downstream into its azimuthally matched plume lock
+      if (fullPlumeTargets.length > 0) {
+        for (let ci = 0; ci < cranialPool.length; ci++) {
+          const cr = cranialPool[ci];
+          if (!cr.isCranialOnly || consumedMask[cr.lockIdx]) continue;
+
+          let bestTi = -1;
+          let bestAng = Infinity;
+          for (let ti = 0; ti < fullPlumeTargets.length; ti++) {
+            const tgt = fullPlumeTargets[ti];
+            if (consumedMask[tgt.lockIdx]) continue;
+            const ang = wrapAngleDelta(cr.theta, tgt.theta);
+            if (ang < bestAng) {
+              bestAng = ang;
+              bestTi = ti;
+            }
+          }
+          if (bestTi >= 0) {
+            const tgt = fullPlumeTargets[bestTi];
+            rawLocks[cr.lockIdx] = spliceWithHermiteBridge(
+              rawLocks[cr.lockIdx],
+              cr.departK,
+              rawLocks[tgt.lockIdx],
+              tgt.enterK,
+              hub
+            );
+          }
+        }
+      }
+    }
+
+    // Compact out cranial prefixes that were merged 1-to-1 into plume locks
+    let writeLock = 0;
+    for (let i = 0; i < rawLocks.length; i++) {
+      if (!consumedMask[i]) {
+        rawLocks[writeLock++] = rawLocks[i];
+      }
+    }
+    rawLocks.length = writeLock;
+  }
+
+  // Resample every traced Macro-Lock to high-resolution stations FIRST so lock IDs 0..K-1 capture fine ear, dome & braid curvature!
+  const stationCount = hasDetachedBraidOrTail ? 48 : 40;
   const K = rawLocks.length;
   const locks: ExtractedMacroLock[] = new Array(K);
 
@@ -2275,6 +3658,55 @@ export function extractMacroLocks(
       stationRootPositions[s * 3 + 2] =
         inferredRootPositions[a0 * 3 + 2] * inv +
         inferredRootPositions[a1 * 3 + 2] * alpha;
+    }
+
+    if (hasTiedGatherHubs) {
+      const sharpMask = new Uint8Array(stationCount);
+      let hasSharp = false;
+      for (let s = 1; s < stationCount - 1; s++) {
+        const ax = spinePositions[s * 3] - spinePositions[(s - 1) * 3];
+        const ay = spinePositions[s * 3 + 1] - spinePositions[(s - 1) * 3 + 1];
+        const az = spinePositions[s * 3 + 2] - spinePositions[(s - 1) * 3 + 2];
+        const bx = spinePositions[(s + 1) * 3] - spinePositions[s * 3];
+        const by = spinePositions[(s + 1) * 3 + 1] - spinePositions[s * 3 + 1];
+        const bz = spinePositions[(s + 1) * 3 + 2] - spinePositions[s * 3 + 2];
+        const la = Math.hypot(ax, ay, az);
+        const lb = Math.hypot(bx, by, bz);
+        if (la > 1e-6 && lb > 1e-6) {
+          const cos = (ax * bx + ay * by + az * bz) / (la * lb);
+          if (cos < 0.88) {
+            hasSharp = true;
+            for (
+              let k = Math.max(1, s - 3);
+              k <= Math.min(stationCount - 2, s + 3);
+              k++
+            ) {
+              sharpMask[k] = 1;
+            }
+          }
+        }
+      }
+      if (hasSharp) {
+        const tmpSpine = new Float32Array(spinePositions.length);
+        for (let pass = 0; pass < 4; pass++) {
+          tmpSpine.set(spinePositions);
+          for (let s = 1; s < stationCount - 1; s++) {
+            if (!sharpMask[s]) continue;
+            spinePositions[s * 3] =
+              tmpSpine[(s - 1) * 3] * 0.25 +
+              tmpSpine[s * 3] * 0.5 +
+              tmpSpine[(s + 1) * 3] * 0.25;
+            spinePositions[s * 3 + 1] =
+              tmpSpine[(s - 1) * 3 + 1] * 0.25 +
+              tmpSpine[s * 3 + 1] * 0.5 +
+              tmpSpine[(s + 1) * 3 + 1] * 0.25;
+            spinePositions[s * 3 + 2] =
+              tmpSpine[(s - 1) * 3 + 2] * 0.25 +
+              tmpSpine[s * 3 + 2] * 0.5 +
+              tmpSpine[(s + 1) * 3 + 2] * 0.25;
+          }
+        }
+      }
     }
 
     for (let s = 0; s < stationCount; s++) {
@@ -2462,7 +3894,16 @@ export function extractMacroLocks(
             const flowPenalty =
               fDot >= 0.45 ? 1.0 : fDot >= 0.0 ? 1.55 : 3.6;
             const detachPenalty =
-              triDetached !== stationHintDetached[gIdx] ? 6.5 : 1.0;
+              triDetached !== stationHintDetached[gIdx]
+                ? hasTiedGatherHubs
+                  ? 36.0
+                  : 6.5
+                : 1.0;
+            const partPenalty =
+              isBilateralTwinTailHubs &&
+              (tri.px - twinTailPartX) * (sx - twinTailPartX) < -1e-4
+                ? 28.0
+                : 1.0;
             const airPenalty =
               detachedCount > 0 &&
               isEmptyExteriorAirBetween &&
@@ -2471,7 +3912,8 @@ export function extractMacroLocks(
                 ? 42.0
                 : 1.0;
 
-            const cost = d2 * flowPenalty * detachPenalty * airPenalty;
+            const cost =
+              d2 * flowPenalty * detachPenalty * partPenalty * airPenalty;
             if (cost < bestCost) {
               bestCost = cost;
               bestLock = lid;
@@ -2483,7 +3925,7 @@ export function extractMacroLocks(
       }
     }
 
-    // Guaranteed fallback scan so 0 triangles are ever left unassigned (still penalizing open-air bridges!)
+    // Guaranteed fallback scan so 0 triangles are ever left unassigned (still penalizing open-air bridges & cross-part jumps!)
     if (bestLock === -1) {
       for (let lid = 0; lid < K; lid++) {
         const lk = locks[lid];
@@ -2501,7 +3943,16 @@ export function extractMacroLocks(
             fy * lk.spineTangents[st * 3 + 1] +
             fz * lk.spineTangents[st * 3 + 2];
           const detachPenalty =
-            triDetached !== stationHintDetached[gIdx] ? 6.5 : 1.0;
+            triDetached !== stationHintDetached[gIdx]
+              ? hasTiedGatherHubs
+                ? 36.0
+                : 6.5
+              : 1.0;
+          const partPenalty =
+            isBilateralTwinTailHubs &&
+            (tri.px - twinTailPartX) * (sx - twinTailPartX) < -1e-4
+              ? 28.0
+              : 1.0;
           const airPenalty =
             detachedCount > 0 &&
             isEmptyExteriorAirBetween &&
@@ -2510,7 +3961,11 @@ export function extractMacroLocks(
               ? 42.0
               : 1.0;
           const cost =
-            d2 * (fDot >= 0.2 ? 1.0 : 2.4) * detachPenalty * airPenalty;
+            d2 *
+            (fDot >= 0.2 ? 1.0 : 2.4) *
+            detachPenalty *
+            partPenalty *
+            airPenalty;
           if (cost < bestCost) {
             bestCost = cost;
             bestLock = lid;
@@ -2600,6 +4055,13 @@ export function extractMacroLocks(
         sz > noseZ - faceUnit * 0.38 &&
         sy < foreheadHairlineY - faceUnit * 0.08;
 
+      const minStationScalpY = hasTiedGatherHubs
+        ? chinY - faceUnit * 0.52
+        : chinY + faceUnit * 0.12;
+      const effMaxScalpSt = hasTiedGatherHubs
+        ? Math.max(maxScalpStation, Math.round((stationCount - 1) * 0.85))
+        : maxScalpStation;
+
       if (stIsDetached) {
         lk.stationScalpWeights[s] = 0;
       } else if (s === 0) {
@@ -2609,13 +4071,13 @@ export function extractMacroLocks(
         );
       } else if (
         !inFrontOfFace &&
-        sy >= chinY + faceUnit * 0.12 &&
-        qCran <= 1.38 &&
-        s <= maxScalpStation
+        sy >= minStationScalpY &&
+        qCran <= (hasTiedGatherHubs ? 1.48 : 1.38) &&
+        s <= effMaxScalpSt
       ) {
         lk.stationScalpWeights[s] = Math.max(
           stArea,
-          isShortHaircut ? lk.surfaceArea * 0.02 : 0
+          isShortHaircut || hasTiedGatherHubs ? lk.surfaceArea * 0.02 : 0
         );
       } else {
         lk.stationScalpWeights[s] = 0;
@@ -2644,52 +4106,61 @@ export function extractMacroLocks(
       } else {
         rawHT[s] = THREE.MathUtils.clamp(rawHW[s] * 0.4, 0.0035, 0.014);
       }
+    }
 
-      // Cinch spine, medial root, width, and thickness cleanly inside any RigidCuffAnchor waist channel
-      if (cuffAnchors && cuffAnchors.length > 0) {
+    // Restore continuous biological lock width & thickness across any masked-accessory gap or pre-sculpted accessory ring dent
+    // so the Before-Fitting groom carries un-pinched natural volume from scalp into tail/braid (Stage 4d measures and fits accessories afterward).
+    const occludedMask = new Uint8Array(stationCount);
+    for (let s = 1; s < stationCount - 1; s++) {
+      const sx = lk.spinePositions[s * 3];
+      const sy = lk.spinePositions[s * 3 + 1];
+      const sz = lk.spinePositions[s * 3 + 2];
+      let isOccluded = widthBuckets[lid][s].length < 2;
+      if (!isOccluded && cuffAnchors && cuffAnchors.length > 0) {
         for (let ci = 0; ci < cuffAnchors.length; ci++) {
           const cuff = cuffAnchors[ci];
-          if (sy < cuff.minY - 0.005 || sy > cuff.maxY + 0.005) continue;
+          const cuffH = Math.max(0.008, cuff.maxY - cuff.minY);
           const rcx = sx - cuff.center[0];
           const rcy = sy - cuff.center[1];
           const rcz = sz - cuff.center[2];
           const axProj =
             rcx * cuff.axis[0] + rcy * cuff.axis[1] + rcz * cuff.axis[2];
-          let radX = rcx - axProj * cuff.axis[0];
-          let radY = rcy - axProj * cuff.axis[1];
-          let radZ = rcz - axProj * cuff.axis[2];
-          const radDist = Math.hypot(radX, radY, radZ);
-          if (radDist <= cuff.outerRadius * 1.38 + 0.008) {
-            const maxSpineR = Math.max(0.0025, cuff.innerRadius * 0.52);
-            if (radDist > maxSpineR) {
-              const sClamp = maxSpineR / radDist;
-              radX *= sClamp;
-              radY *= sClamp;
-              radZ *= sClamp;
-              lk.spinePositions[s * 3] =
-                cuff.center[0] + axProj * cuff.axis[0] + radX;
-              lk.spinePositions[s * 3 + 1] =
-                cuff.center[1] + axProj * cuff.axis[1] + radY;
-              lk.spinePositions[s * 3 + 2] =
-                cuff.center[2] + axProj * cuff.axis[2] + radZ;
-            }
-            lk.stationRootPositions[s * 3] =
-              cuff.center[0] + axProj * cuff.axis[0];
-            lk.stationRootPositions[s * 3 + 1] =
-              cuff.center[1] + axProj * cuff.axis[1];
-            lk.stationRootPositions[s * 3 + 2] =
-              cuff.center[2] + axProj * cuff.axis[2];
-            rawHW[s] = Math.min(
-              rawHW[s],
-              Math.max(0.0032, cuff.innerRadius * 0.68)
-            );
-            rawHT[s] = Math.min(
-              rawHT[s],
-              Math.max(0.0028, cuff.innerRadius * 0.64)
-            );
+          if (Math.abs(axProj) > cuffH * 0.92 + 0.014) continue;
+          const radX = rcx - axProj * cuff.axis[0];
+          const radY = rcy - axProj * cuff.axis[1];
+          const radZ = rcz - axProj * cuff.axis[2];
+          if (Math.hypot(radX, radY, radZ) <= cuff.outerRadius * 1.65 + 0.012) {
+            isOccluded = true;
+            lk.stationScalpWeights[s] = 0;
+            break;
           }
         }
       }
+      if (isOccluded) {
+        occludedMask[s] = 1;
+      }
+    }
+
+    let s = 1;
+    while (s < stationCount - 1) {
+      if (occludedMask[s]) {
+        const sStartOcc = s;
+        while (s + 1 < stationCount - 1 && occludedMask[s + 1]) {
+          s++;
+        }
+        const sEndOcc = s;
+        const sUp = Math.max(0, sStartOcc - 1);
+        const sDn = Math.min(stationCount - 1, sEndOcc + 1);
+        const span = Math.max(1, sDn - sUp);
+        for (let k = sStartOcc; k <= sEndOcc; k++) {
+          const alpha = (k - sUp) / span;
+          const interpHW = rawHW[sUp] * (1 - alpha) + rawHW[sDn] * alpha;
+          const interpHT = rawHT[sUp] * (1 - alpha) + rawHT[sDn] * alpha;
+          rawHW[k] = Math.max(rawHW[k], interpHW);
+          rawHT[k] = Math.max(rawHT[k], interpHT);
+        }
+      }
+      s++;
     }
 
     // 3 gentle smoothing passes on `stationRootPositions` so each 40-station lock's dermal root spine is a silky-smooth curve

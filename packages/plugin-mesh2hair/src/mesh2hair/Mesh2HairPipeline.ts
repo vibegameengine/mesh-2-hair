@@ -35,6 +35,7 @@ import { extractIntermediateSurface } from './stages/1_surfaceExtractor';
 import { solveSurfaceFlowField } from './stages/2_flowFieldSolver';
 import { segmentHairVolume } from './stages/3_regionSegmenter';
 import { traceStrandCloud } from './stages/4_strandTracer';
+import { recomputeCloudCurveFrames } from './stages/4d_accessoryFitter';
 import {
   buildFlowGuideLinesGeometry,
   buildHairBufferGeometry,
@@ -117,6 +118,7 @@ function buildTraceCacheKey(cfg: StrandTraceConfig): string {
     (cfg.rootDepth ?? 0.88).toFixed(4),
     (cfg.volumeFill ?? 0.78).toFixed(4),
     cfg.autoCleanInterior ?? true ? 'ic1' : 'ic0',
+    cfg.fitAccessories ?? true ? 'af1' : 'af0',
     (cfg.underfillRefinement ?? 0).toFixed(4),
     (cfg.scalpUnderlayerRatio ?? 0.3).toFixed(4),
     (cfg.rootShingling ?? 0.82).toFixed(4),
@@ -756,6 +758,59 @@ export class Mesh2HairPipeline {
   }
 
   /**
+   * Builds same-seed Before-Fitting (`unfittedPositions`, clips/ties ignored) and After-Fitting
+   * (`fittedPositions`, measured 3D accessories fitted) hair & mannequin geometries for direct A/B inspection.
+   */
+  public buildBeforeAfterAccessoryFitGeometries(
+    geoConfig: GeometryBuildConfig,
+    faceOnly = false
+  ): {
+    hasMeasuredAccessories: boolean;
+    accessoryCount: number;
+    beforeHairGeometry: THREE.BufferGeometry;
+    afterHairGeometry: THREE.BufferGeometry;
+    beforeMannequinGeometry: THREE.BufferGeometry;
+    afterMannequinGeometry: THREE.BufferGeometry;
+  } | null {
+    if (!this.strands || !this.volume) return null;
+    const cloud = this.strands;
+    const unfitted = cloud.unfittedPositions;
+    const fitted = cloud.fittedPositions;
+    const accCount = cloud.measuredAccessories?.length ?? 0;
+
+    const savedPositions = new Float32Array(cloud.positions);
+    const savedFittedFlag = cloud.accessoriesFitted;
+
+    recomputeCloudCurveFrames(cloud, unfitted ?? savedPositions);
+    const beforeHairGeometry = buildHairBufferGeometry(cloud, geoConfig);
+
+    recomputeCloudCurveFrames(cloud, fitted ?? savedPositions);
+    const afterHairGeometry = buildHairBufferGeometry(cloud, geoConfig);
+
+    // Restore active positions & frames
+    recomputeCloudCurveFrames(cloud, savedPositions);
+    cloud.accessoriesFitted = savedFittedFlag;
+
+    const beforeMannequinGeometry = this.volume.buildBaseMannequinGeometry({
+      includeHairUnderCap: !faceOnly,
+      includeAccessories: false,
+    });
+    const afterMannequinGeometry = this.volume.buildBaseMannequinGeometry({
+      includeHairUnderCap: !faceOnly,
+      includeAccessories: true,
+    });
+
+    return {
+      hasMeasuredAccessories: accCount > 0,
+      accessoryCount: accCount,
+      beforeHairGeometry,
+      afterHairGeometry,
+      beforeMannequinGeometry,
+      afterMannequinGeometry,
+    };
+  }
+
+  /**
    * Builds diagnostic vector lines showing the solved tangent flow field over the active hair region.
    */
   public buildFlowGuides(
@@ -880,12 +935,27 @@ export class Mesh2HairPipeline {
    * Builds a mannequin shell containing ONLY the non-hair triangles (e.g. face/neck),
    * completely removing the original mesh's hair/beard polygons.
    */
-  public buildFaceOnlyMannequinGeometry(): THREE.BufferGeometry {
+  public buildFaceOnlyMannequinGeometry(
+    includeAccessories = true
+  ): THREE.BufferGeometry {
     if (!this.volume) {
       return new THREE.BufferGeometry();
     }
     return this.volume.buildBaseMannequinGeometry({
       includeHairUnderCap: false,
+      includeAccessories,
+    });
+  }
+
+  public buildFullMannequinGeometry(
+    includeAccessories = true
+  ): THREE.BufferGeometry {
+    if (!this.volume) {
+      return new THREE.BufferGeometry();
+    }
+    return this.volume.buildBaseMannequinGeometry({
+      includeHairUnderCap: true,
+      includeAccessories,
     });
   }
 

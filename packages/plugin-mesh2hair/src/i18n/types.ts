@@ -73,6 +73,8 @@ export interface TranslationCatalog {
   app: {
     splitRawGlb: string;
     splitCleanHair: string;
+    splitBeforeAccessoryFit: string;
+    splitAfterAccessoryFit: string;
     brushActiveHint: string;
     rootEditHint: string;
     sculptCutHint: string;
@@ -193,6 +195,11 @@ export interface TranslationCatalog {
       clearOverrides: string;
     };
     step3: {
+      accessoryFitTitle: string;
+      accessoryFitBefore: string;
+      accessoryFitAfter: string;
+      accessoryFitSplit: string;
+      accessoryFitCountSuffix: string;
       algorithmTitle: string;
       generationMethods: {
         macroLocks: string;

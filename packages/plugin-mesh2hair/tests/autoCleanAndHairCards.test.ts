@@ -1802,3 +1802,1069 @@ test(
   }
 );
 
+/**
+ * Builds a Cuffed Twin Tails bust matching the real-GLB rear review triptych:
+ * - Attached posterior & retro-auricular lower-nape hair cap extending down to `Y = 1.502` above the bare green neck,
+ * - Two slanted cyan scrunchies (`CUFF_CYAN`) seated on the upper-lateral occiput (`X = ±0.104, Y = 1.622, Z = -0.056`),
+ * - Two S-wave ponytails arching smoothly outward from the cuffs (`Y = 1.634` shoulder arch) down to `Y = 1.22`.
+ */
+function buildCuffedTwinTailsWithLowerNapeBust(): {
+  group: THREE.Group;
+  cuffCenters: [[number, number, number], [number, number, number]];
+  dispose: () => void;
+} {
+  const { group, disposables } = createBaseShoulderBust();
+
+  // Lower-nape & retro-auricular attached scalp extension (`Y = 1.502 .. 1.585`, wrapping back of skull/upper neck)
+  const napeCap = new THREE.CylinderGeometry(
+    0.068,
+    0.054,
+    0.084,
+    28,
+    10,
+    false,
+    Math.PI * 0.56,
+    Math.PI * 0.88
+  );
+  napeCap.translate(0, 1.544, -0.026);
+  napeCap.computeVertexNormals();
+  addMeshPart(group, disposables, napeCap, HAIR_CHESTNUT);
+
+  const cuffCenters: [[number, number, number], [number, number, number]] = [
+    [-0.104, 1.622, -0.056],
+    [0.104, 1.622, -0.056],
+  ];
+
+  const topY = 1.632;
+  const botY = 1.22;
+  const h = topY - botY;
+
+  for (const side of [-1, 1] as const) {
+    // Slanted cyan scrunchie seated between lateral skull and ponytail shoulder
+    const cuffGeo = new THREE.CylinderGeometry(0.025, 0.025, 0.02, 22, 3, false);
+    cuffGeo.rotateZ(-side * 1.18);
+    cuffGeo.rotateY(-side * 0.36);
+    addMeshPart(
+      group,
+      disposables,
+      cuffGeo,
+      CUFF_CYAN,
+      side < 0 ? cuffCenters[0] : cuffCenters[1]
+    );
+
+    // Smooth S-wave ponytail emerging outward through the cuff mouth and draping down
+    const tailGeo = new THREE.CylinderGeometry(0.031, 0.019, h, 24, 42, false);
+    const pos = tailGeo.getAttribute('position') as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      let x = pos.getX(i);
+      const yLocal = pos.getY(i);
+      let z = pos.getZ(i);
+      const t = (0.5 * h - yLocal) / h; // 0 at cuff exit -> 1 at tip
+
+      const cuffPinch = 1 - 0.22 * Math.exp(-Math.pow(t / 0.075, 2));
+      const shoulderLift = 0.014 * Math.sin(Math.min(1, t / 0.18) * Math.PI);
+      const outwardArch =
+        0.106 +
+        0.048 * Math.sin(Math.min(1, t * 1.15) * Math.PI * 0.72) +
+        0.013 * Math.sin(t * Math.PI * 3.2);
+      const sWaveZ =
+        -0.058 -
+        0.024 * Math.sin(Math.min(1, t * 1.2) * Math.PI * 0.75) +
+        0.008 * Math.cos(t * Math.PI * 3.0);
+
+      x = x * cuffPinch + side * outwardArch;
+      const yWorld = yLocal + (topY + botY) * 0.5 + shoulderLift;
+      z = z * cuffPinch + sWaveZ;
+      pos.setXYZ(i, x, yWorld, z);
+    }
+    addMeshPart(group, disposables, tailGeo, HAIR_CHESTNUT);
+  }
+
+  group.updateMatrixWorld(true);
+  return {
+    group,
+    cuffCenters,
+    dispose: () => {
+      for (const d of disposables) d.dispose();
+    },
+  };
+}
+
+/**
+ * Builds a Single High-Occipital Scrunchie Rear Braid bust matching `braidReview17.png`:
+ * - Attached retro-auricular (behind-ear) and lower-nape hair extending down to `Y = 1.502`,
+ * - High occipital cyan scrunchie (`CUFF_CYAN`) seated directly on the back of the skull (`[0, 1.586, -0.116]`),
+ * - S-woven braid hanging down through a lower cyan cuff (`[0, 1.305, -0.146]`) into a lower brush (`Y = 1.205`).
+ */
+function buildHighOccipitalScrunchieBraidBust(): {
+  group: THREE.Group;
+  upperScrunchieCenter: [number, number, number];
+  lowerCuffY: number;
+  dispose: () => void;
+} {
+  const { group, disposables } = createBaseShoulderBust();
+
+  // Retro-auricular (behind-ear) & lower-nape attached hair cap (`Y = 1.502 .. 1.588`)
+  const napeBehindEarCap = new THREE.CylinderGeometry(
+    0.074,
+    0.056,
+    0.086,
+    30,
+    10,
+    false,
+    Math.PI * 0.52,
+    Math.PI * 0.96
+  );
+  napeBehindEarCap.translate(0, 1.545, -0.022);
+  napeBehindEarCap.computeVertexNormals();
+  addMeshPart(group, disposables, napeBehindEarCap, HAIR_CHESTNUT);
+
+  const upperScrunchieCenter: [number, number, number] = [0, 1.586, -0.116];
+  const lowerCuffY = 1.305;
+
+  // High occipital cyan scrunchie tilted along the braid emergence angle
+  addMeshPart(
+    group,
+    disposables,
+    new THREE.CylinderGeometry(0.028, 0.028, 0.022, 22, 3, false),
+    CUFF_CYAN,
+    upperScrunchieCenter,
+    [1, 1, 1],
+    0.62
+  );
+
+  // S-woven braid emerging from the occipital scrunchie down through the lower cuff to the brush tip
+  const plaitTopY = 1.588;
+  const plaitBotY = 1.205;
+  const plaitH = plaitTopY - plaitBotY;
+  const plaitGeo = new THREE.CylinderGeometry(
+    0.031,
+    0.025,
+    plaitH,
+    24,
+    48,
+    false
+  );
+  const pPos = plaitGeo.getAttribute('position') as THREE.BufferAttribute;
+  for (let i = 0; i < pPos.count; i++) {
+    let x = pPos.getX(i);
+    const yWorld = pPos.getY(i) + (plaitTopY + plaitBotY) * 0.5;
+    let z = pPos.getZ(i);
+    const t = (plaitTopY - yWorld) / plaitH;
+
+    const dTop = Math.abs(yWorld - upperScrunchieCenter[1]);
+    const dLow = Math.abs(yWorld - lowerCuffY);
+    const pinch =
+      1 -
+      0.24 * Math.exp(-Math.pow(dTop / 0.02, 2)) -
+      0.26 * Math.exp(-Math.pow(dLow / 0.018, 2));
+    const lobeWave = 1 + 0.16 * Math.sin(t * Math.PI * 12);
+    const brushFlare =
+      yWorld < lowerCuffY
+        ? 1 +
+          0.34 *
+            Math.sin(
+              ((lowerCuffY - yWorld) / (lowerCuffY - plaitBotY)) * Math.PI
+            )
+        : 1;
+
+    x =
+      x * pinch * lobeWave * brushFlare + 0.006 * Math.sin(t * Math.PI * 9.0);
+    const centerZ =
+      -0.118 - 0.032 * Math.sin(Math.min(1, t * 1.25) * Math.PI * 0.8);
+    z = z * pinch * brushFlare + centerZ;
+    pPos.setXYZ(i, x, yWorld, z);
+  }
+  addMeshPart(group, disposables, plaitGeo, HAIR_CHESTNUT);
+
+  // Lower cyan cuff near the braid tip
+  addMeshPart(
+    group,
+    disposables,
+    new THREE.CylinderGeometry(0.027, 0.027, 0.022, 22, 3, false),
+    CUFF_CYAN,
+    [0, lowerCuffY, -0.146]
+  );
+
+  group.updateMatrixWorld(true);
+  return {
+    group,
+    upperScrunchieCenter,
+    lowerCuffY,
+    dispose: () => {
+      for (const d of disposables) d.dispose();
+    },
+  };
+}
+
+function measurePostCuffEmergenceAnglesDeg(
+  positions: Float32Array,
+  cloud: TracedStrandCloud,
+  pinEnds: Int16Array
+): {
+  sampleCount: number;
+  meanDeg: number;
+  p95Deg: number;
+  sharpBuckleCount: number;
+} {
+  const S = cloud.strandCount;
+  const P = cloud.pointsPerStrand;
+  const active = cloud.strandActive;
+  const angles: number[] = [];
+  let sharpBuckleCount = 0;
+
+  for (let s = 0; s < S; s++) {
+    if (active && active[s] === 0) continue;
+    if ((cloud.strandGroupIds[s] ?? 0) !== 0) continue;
+    const pinS = pinEnds[s];
+    if (pinS >= P - 3) continue; // Only measure dynamic free-tail/braid strands
+
+    const sBase = s * P * 3;
+    const pStart = Math.max(1, pinS);
+    const pEnd = Math.min(P - 2, pinS + 6);
+    for (let p = pStart; p <= pEnd; p++) {
+      const i0 = sBase + (p - 1) * 3;
+      const i1 = sBase + p * 3;
+      const i2 = sBase + (p + 1) * 3;
+      const ax = positions[i1] - positions[i0];
+      const ay = positions[i1 + 1] - positions[i0 + 1];
+      const az = positions[i1 + 2] - positions[i0 + 2];
+      const bx = positions[i2] - positions[i1];
+      const by = positions[i2 + 1] - positions[i1 + 1];
+      const bz = positions[i2 + 2] - positions[i1 + 2];
+      const la = Math.hypot(ax, ay, az);
+      const lb = Math.hypot(bx, by, bz);
+      if (la < 1e-5 || lb < 1e-5) continue;
+      const cosA = Math.max(
+        -1,
+        Math.min(1, (ax * bx + ay * by + az * bz) / (la * lb))
+      );
+      const deg = (Math.acos(cosA) * 180) / Math.PI;
+      angles.push(deg);
+      if (deg > 52) sharpBuckleCount++;
+    }
+  }
+
+  if (angles.length === 0) {
+    return { sampleCount: 0, meanDeg: 0, p95Deg: 0, sharpBuckleCount: 0 };
+  }
+  angles.sort((a, b) => a - b);
+  const sum = angles.reduce((acc, v) => acc + v, 0);
+  const p95 = angles[Math.min(angles.length - 1, Math.floor(angles.length * 0.95))];
+  return {
+    sampleCount: angles.length,
+    meanDeg: sum / angles.length,
+    p95Deg: p95,
+    sharpBuckleCount,
+  };
+}
+
+test(
+  'Tied Hair Rest & 60Hz Motion: Cuffed Twin Tails routes lower nape outward & upward into scrunchies without neck spikes and keeps free tails un-kinked at rest and in motion',
+  { timeout: 55000 },
+  () => {
+    const bust = buildCuffedTwinTailsWithLowerNapeBust();
+    const sim = new ChaosHairSimulator();
+    try {
+      for (const autoClean of [false, true]) {
+        const pipeline = new Mesh2HairPipeline();
+        let cfg = createDefaultPipelineConfig();
+        cfg = applyPresetToConfig(cfg, 'sculpted');
+        cfg.trace.generationMethod = 'macroLocks';
+        cfg.trace.strandCount = 3600;
+        cfg.trace.autoCleanInterior = autoClean;
+
+        pipeline.setSource(bust.group);
+        const out = pipeline.run(cfg);
+        const cloud = out.strands;
+        const vol = pipeline.getVolume()!;
+        const invScaleM = 1 / Math.max(1e-6, out.surface.normalizationScale);
+        const toWorldPos = (idx: number): [number, number, number] => [
+          cloud.positions[idx] * invScaleM - out.surface.normalizationOffset[0],
+          cloud.positions[idx + 1] * invScaleM -
+            out.surface.normalizationOffset[1],
+          cloud.positions[idx + 2] * invScaleM -
+            out.surface.normalizationOffset[2],
+        ];
+
+        try {
+          equal(
+            vol.tiedGatherHubs?.length,
+            2,
+            `Cuffed Twin Tails (autoClean=${autoClean}) must detect 2 bilateral tiedGatherHubs`
+          );
+
+          sim.bind(cloud, vol);
+          sim.attachGpuSkinning(out.hairGeometry, cfg.geometry);
+          equal(sim.isTiedGroom(), true);
+
+          const pinEnds = sim.getStrandPinEnds();
+          const S = cloud.strandCount;
+          const P = cloud.pointsPerStrand;
+          const active = cloud.strandActive;
+
+          let lowerNapeCount = 0;
+          let lowerNapeUpAndOutCount = 0;
+          let medialNeckSpikeVerts = 0;
+          let crossPartViolations = 0;
+          let crownRearCoverageCount = 0;
+
+          for (let s = 0; s < S; s++) {
+            if (active && active[s] === 0) continue;
+            if ((cloud.strandGroupIds[s] ?? 0) !== 0) continue;
+            const sBase = s * P * 3;
+            const [rx, ry, rz] = toWorldPos(sBase);
+            const [tx, ty, tz] = toWorldPos(sBase + (P - 1) * 3);
+            const pMid = Math.min(P - 1, Math.max(3, Math.floor(P * 0.45)));
+            const [mx, my] = toWorldPos(sBase + pMid * 3);
+
+            // Upper posterior crown coverage check (`Y > 1.65, Z < -0.04`)
+            if (ry > 1.65 && rz < -0.04 && Math.abs(rx) < 0.055) {
+              crownRearCoverageCount++;
+            }
+
+            // Posterior sagittal parting check on attached scalp strands
+            if (pinEnds[s] >= P - 1 && rz < -0.03 && Math.abs(rx) > 0.016) {
+              if (rx < 0 && tx > 0.035) crossPartViolations++;
+              if (rx > 0 && tx < -0.035) crossPartViolations++;
+            }
+
+            // Actual lower nape region (`Y < 1.555`, posterior `Z < -0.045`, between ears `|X| < 0.068`)
+            if (ry < 1.555 && ry > 1.495 && rz < -0.045 && Math.abs(rx) < 0.068) {
+              lowerNapeCount++;
+              const chordX = tx - rx;
+              const chordY = ty - ry;
+              const chordZ = tz - rz;
+              const chordLen = Math.hypot(chordX, chordY, chordZ);
+              if (chordLen < 0.015) {
+                const invL = 1 / Math.max(1e-6, chordLen);
+                const uy = chordY * invL;
+                const ux =
+                  Math.abs(rx) > 0.008
+                    ? chordX * invL * Math.sign(rx)
+                    : Math.abs(chordX) * invL;
+                if (uy > 0.35 && ux > 0.22) {
+                  lowerNapeUpAndOutCount++;
+                }
+              } else {
+                const dy = Math.max(ty - ry, my - ry);
+                const dx =
+                  Math.abs(rx) > 0.008
+                    ? (tx - rx) * Math.sign(rx)
+                    : Math.abs(tx - rx);
+                const mxOut =
+                  Math.abs(rx) > 0.008
+                    ? (mx - rx) * Math.sign(rx)
+                    : Math.abs(mx - rx);
+                if (dy > 0.008 && Math.max(dx, mxOut) > 0.006) {
+                  lowerNapeUpAndOutCount++;
+                }
+              }
+            }
+
+            // Zero downward neck spikes in the bare posterior neck corridor (`Y < 1.482`, `|X| < 0.062`, `Z < -0.015`)
+            for (let p = 0; p < P; p++) {
+              const [vx, vy, vz] = toWorldPos(sBase + p * 3);
+              if (vy < 1.482 && Math.abs(vx) < 0.062 && vz < -0.015) {
+                medialNeckSpikeVerts++;
+              }
+            }
+          }
+
+          ok(
+            crownRearCoverageCount >= 35,
+            `expected full upper posterior crown coverage on Twin Tails (autoClean=${autoClean}, got ${crownRearCoverageCount})`
+          );
+          ok(
+            lowerNapeCount >= 16,
+            `expected populated lower-nape strands on Twin Tails (autoClean=${autoClean}, got ${lowerNapeCount})`
+          );
+          const lowerNapeUpRatio = lowerNapeUpAndOutCount / lowerNapeCount;
+          ok(
+            lowerNapeUpRatio >= 0.85,
+            `actual lower-nape strands must sweep upward & outward toward bilateral scrunchies (autoClean=${autoClean}, ratio=${(lowerNapeUpRatio * 100).toFixed(1)}%, ${lowerNapeUpAndOutCount}/${lowerNapeCount})`
+          );
+          equal(
+            medialNeckSpikeVerts,
+            0,
+            `Twin Tails must have zero downward neck spikes below the nape hairline (autoClean=${autoClean}, got ${medialNeckSpikeVerts})`
+          );
+          equal(
+            crossPartViolations,
+            0,
+            `Posterior sagittal part on Twin Tails must keep left/right scalp strands on their ipsilateral side (got ${crossPartViolations})`
+          );
+
+          // Rest-pose post-cuff free-tail smoothness (zero post-cuff kink!)
+          const restAngles = measurePostCuffEmergenceAnglesDeg(
+            cloud.positions,
+            cloud,
+            pinEnds
+          );
+          ok(
+            restAngles.sampleCount >= 120 &&
+              restAngles.meanDeg < 16 &&
+              restAngles.p95Deg < 28 &&
+              restAngles.sharpBuckleCount === 0,
+            `Rest free ponytails must emerge in smooth arcs without post-cuff kinks (autoClean=${autoClean}, mean=${restAngles.meanDeg.toFixed(2)}°, p95=${restAngles.p95Deg.toFixed(2)}°, buckles=${restAngles.sharpBuckleCount})`
+          );
+
+          // 60Hz manual yaw test on autoClean=false pass: zero scalp/nape drift + smooth un-kinked dynamic ponytail arcs
+          if (!autoClean) {
+            const physCfg = createDefaultChaosPhysicsConfig();
+            physCfg.enabled = true;
+            physCfg.headMotion = 'manualDrag';
+            physCfg.windStrength = 0;
+
+            const invQuat = new THREE.Quaternion();
+            const tmpLocal = new THREE.Vector3();
+            let maxPinnedDriftM = 0;
+            let maxTailSwingM = 0;
+            let worstMotionMeanDeg = 0;
+            let worstMotionP95Deg = 0;
+            let totalMotionBuckles = 0;
+
+            for (let frame = 0; frame < 90; frame++) {
+              const yawRad = Math.sin((frame + 1) * 0.24) * 0.68;
+              sim.setManualHeadAngles(yawRad, 0);
+              sim.step(1 / 60, physCfg, out.hairGeometry, cfg.geometry);
+
+              const defPos = sim.getDeformedStrandPositions();
+              const motionAngles = measurePostCuffEmergenceAnglesDeg(
+                defPos,
+                cloud,
+                pinEnds
+              );
+              if (motionAngles.meanDeg > worstMotionMeanDeg) {
+                worstMotionMeanDeg = motionAngles.meanDeg;
+              }
+              if (motionAngles.p95Deg > worstMotionP95Deg) {
+                worstMotionP95Deg = motionAngles.p95Deg;
+              }
+              totalMotionBuckles += motionAngles.sharpBuckleCount;
+
+              const { pivot, translation, quaternion } = sim.getHeadTransform();
+              invQuat.copy(quaternion).invert();
+
+              for (let s = 0; s < S; s++) {
+                if (active && active[s] === 0) continue;
+                if ((cloud.strandGroupIds[s] ?? 0) !== 0) continue;
+                const pinS = pinEnds[s];
+                const sBase = s * P * 3;
+                for (let p = 0; p < P; p++) {
+                  const idx = sBase + p * 3;
+                  tmpLocal
+                    .set(
+                      defPos[idx] - pivot[0] - translation.x,
+                      defPos[idx + 1] - pivot[1] - translation.y,
+                      defPos[idx + 2] - pivot[2] - translation.z
+                    )
+                    .applyQuaternion(invQuat);
+                  const driftM =
+                    Math.hypot(
+                      tmpLocal.x + pivot[0] - cloud.positions[idx],
+                      tmpLocal.y + pivot[1] - cloud.positions[idx + 1],
+                      tmpLocal.z + pivot[2] - cloud.positions[idx + 2]
+                    ) * invScaleM;
+                  if (p <= pinS) {
+                    if (driftM > maxPinnedDriftM) maxPinnedDriftM = driftM;
+                  } else if (driftM > maxTailSwingM) {
+                    maxTailSwingM = driftM;
+                  }
+                }
+              }
+            }
+
+            ok(
+              maxPinnedDriftM < 0.00005,
+              `Pinned swept scalp & lower nape on Cuffed Twin Tails must stay < 0.05 mm drift under 60Hz yaw (got ${(maxPinnedDriftM * 1000).toFixed(4)} mm)`
+            );
+            ok(
+              maxTailSwingM > 0.025,
+              `Free ponytails on Cuffed Twin Tails must swing > 25 mm under 60Hz yaw (got ${(maxTailSwingM * 1000).toFixed(2)} mm)`
+            );
+            ok(
+              worstMotionMeanDeg < 18.5 &&
+                worstMotionP95Deg < 33 &&
+                totalMotionBuckles === 0,
+              `Free ponytails must keep smooth un-kinked post-cuff arcs through 60Hz motion (worstMean=${worstMotionMeanDeg.toFixed(2)}°, worstP95=${worstMotionP95Deg.toFixed(2)}°, buckles=${totalMotionBuckles})`
+            );
+          }
+        } finally {
+          out.hairGeometry.dispose();
+        }
+      }
+    } finally {
+      sim.dispose();
+      bust.dispose();
+    }
+  }
+);
+
+test(
+  'Tied Hair Rest & 60Hz Motion: High-Occipital Scrunchie Rear Braid sweeps behind-ear & lower nape upward into scrunchie without spikes while preserving S-woven braid & untied invariance',
+  { timeout: 55000 },
+  () => {
+    const braidBust = buildHighOccipitalScrunchieBraidBust();
+    const untiedBust = buildThickDrapedBackLocksBust();
+    const sim = new ChaosHairSimulator();
+    try {
+      for (const autoClean of [false, true]) {
+        const pipeline = new Mesh2HairPipeline();
+        let cfg = createDefaultPipelineConfig();
+        cfg = applyPresetToConfig(cfg, 'sculpted');
+        cfg.trace.generationMethod = 'macroLocks';
+        cfg.trace.strandCount = 3600;
+        cfg.trace.autoCleanInterior = autoClean;
+
+        pipeline.setSource(braidBust.group);
+        const out = pipeline.run(cfg);
+        const cloud = out.strands;
+        const vol = pipeline.getVolume()!;
+        const invScaleM = 1 / Math.max(1e-6, out.surface.normalizationScale);
+        const toWorldPos = (idx: number): [number, number, number] => [
+          cloud.positions[idx] * invScaleM - out.surface.normalizationOffset[0],
+          cloud.positions[idx + 1] * invScaleM -
+            out.surface.normalizationOffset[1],
+          cloud.positions[idx + 2] * invScaleM -
+            out.surface.normalizationOffset[2],
+        ];
+
+        try {
+          equal(
+            vol.tiedGatherHubs?.length,
+            1,
+            `High-Occipital Scrunchie Braid (autoClean=${autoClean}) must detect 1 rear tiedGatherHub`
+          );
+          equal(vol.tiedGatherHubs?.[0]?.side, 'rear');
+
+          sim.bind(cloud, vol);
+          sim.attachGpuSkinning(out.hairGeometry, cfg.geometry);
+          equal(sim.isTiedGroom(), true);
+
+          const pinEnds = sim.getStrandPinEnds();
+          const S = cloud.strandCount;
+          const P = cloud.pointsPerStrand;
+          const active = cloud.strandActive;
+
+          const [scX, scY, scZ] = braidBust.upperScrunchieCenter;
+          let behindEarAndNapeCount = 0;
+          let behindEarAndNapeUpBackCount = 0;
+          let neckAndBehindEarSpikeVerts = 0;
+          let midBraidStrands = 0;
+          let lowerBrushStrands = 0;
+          let scalpThroughTieToBraidCount = 0;
+          let tieApproachReversalStrands = 0;
+          let exposedBelowTieShelfRoots = 0;
+
+          for (let s = 0; s < S; s++) {
+            if (active && active[s] === 0) continue;
+            if ((cloud.strandGroupIds[s] ?? 0) !== 0) continue;
+            const sBase = s * P * 3;
+            const [rx, ry, rz] = toWorldPos(sBase);
+            const [tx, ty, tz] = toWorldPos(sBase + (P - 1) * 3);
+
+            // Detect flat-cut disconnected upper-braid roots sticking out immediately below the top cyan scrunchie
+            if (
+              ry < scY - 0.008 &&
+              ry > scY - 0.055 &&
+              rz < -0.106 &&
+              Math.hypot(rx - scX, ry - scY, rz - scZ) > 0.028
+            ) {
+              exposedBelowTieShelfRoots++;
+            }
+
+            let arcLenM = 0;
+            let peakPreTieY = ry;
+            let minPreTieZ = rz;
+            let passesUnderTopTie = false;
+            let hitsMidBraid = false;
+            let hitsLowerBrush = false;
+            let hasApproachReversal = false;
+            let prevVx = rx;
+            let prevVy = ry;
+            let prevVz = rz;
+
+            for (let p = 0; p < P; p++) {
+              const [vx, vy, vz] = toWorldPos(sBase + p * 3);
+              if (p > 0) {
+                const segDx = vx - prevVx;
+                const segDy = vy - prevVy;
+                const segDz = vz - prevVz;
+                const segL = Math.hypot(segDx, segDy, segDz);
+                arcLenM += segL;
+
+                // Check for 180-deg bunching/reversal right ahead of the top cyan scrunchie
+                const dToSc = Math.hypot(prevVx - scX, prevVy - scY, prevVz - scZ);
+                if (
+                  prevVz > scZ + 0.008 &&
+                  dToSc > 0.014 &&
+                  dToSc < 0.045 &&
+                  segL > 1e-4
+                ) {
+                  const toScX = (scX - prevVx) / dToSc;
+                  const toScY = (scY - prevVy) / dToSc;
+                  const toScZ = (scZ - prevVz) / dToSc;
+                  const approachCos =
+                    (segDx * toScX + segDy * toScY + segDz * toScZ) / segL;
+                  if (approachCos < -0.45) {
+                    hasApproachReversal = true;
+                  }
+                }
+                prevVx = vx;
+                prevVy = vy;
+                prevVz = vz;
+              }
+
+              const dScVert = Math.hypot(vx - scX, vy - scY, vz - scZ);
+              if (dScVert <= 0.028) {
+                passesUnderTopTie = true;
+              }
+              if (!passesUnderTopTie || vz >= scZ - 0.015) {
+                if (vy > peakPreTieY) peakPreTieY = vy;
+                if (vz < minPreTieZ) minPreTieZ = vz;
+              }
+
+              // Zero hanging spikes below nape hairline (`Y < 1.482`) in the neck / behind-ear zone ahead of the braid (`Z > -0.098`)
+              if (vy < 1.482 && vz > -0.098 && Math.abs(vx) < 0.095) {
+                neckAndBehindEarSpikeVerts++;
+              }
+              if (vy < 1.47 && vy > 1.38 && vz < -0.105) hitsMidBraid = true;
+              if (vy < braidBust.lowerCuffY - 0.025 && vz < -0.105) {
+                hitsLowerBrush = true;
+              }
+            }
+
+            if (hasApproachReversal) {
+              tieApproachReversalStrands++;
+            }
+            if (
+              rz > -0.102 &&
+              passesUnderTopTie &&
+              ty < scY - 0.065 &&
+              tz < -0.105
+            ) {
+              scalpThroughTieToBraidCount++;
+            }
+
+            // Actual behind-ear & lower-nape follicles (`Y = 1.495..1.565`, `Z < -0.018`, ahead of detached braid `Z > -0.104`)
+            if (ry < 1.565 && ry > 1.495 && rz < -0.018 && rz > -0.104) {
+              behindEarAndNapeCount++;
+              if (arcLenM < 0.015) {
+                const chordLen = Math.max(
+                  1e-6,
+                  Math.hypot(tx - rx, ty - ry, tz - rz)
+                );
+                const uy = (ty - ry) / chordLen;
+                const uz = (tz - rz) / chordLen;
+                if (uy > 0.35 && uz < -0.25) {
+                  behindEarAndNapeUpBackCount++;
+                }
+              } else {
+                const dy = peakPreTieY - ry;
+                const dz = minPreTieZ - rz;
+                if (dy > 0.008 && dz < -0.006) {
+                  behindEarAndNapeUpBackCount++;
+                }
+              }
+            }
+
+            if (hitsMidBraid) midBraidStrands++;
+            if (hitsLowerBrush) lowerBrushStrands++;
+          }
+
+          ok(
+            behindEarAndNapeCount >= 16,
+            `expected populated behind-ear & lower-nape strands on Rear Braid (autoClean=${autoClean}, got ${behindEarAndNapeCount})`
+          );
+          const upBackRatio = behindEarAndNapeUpBackCount / behindEarAndNapeCount;
+          ok(
+            upBackRatio >= 0.85,
+            `behind-ear & lower-nape strands on Rear Braid must sweep upward & backward into the occipital scrunchie (autoClean=${autoClean}, ratio=${(upBackRatio * 100).toFixed(1)}%, ${behindEarAndNapeUpBackCount}/${behindEarAndNapeCount})`
+          );
+          ok(
+            scalpThroughTieToBraidCount >= 40,
+            `Rear Braid must sweep continuous strands from scalp under the top tie into the continuous braid (autoClean=${autoClean}, got ${scalpThroughTieToBraidCount})`
+          );
+          equal(
+            tieApproachReversalStrands,
+            0,
+            `Rear Braid must have zero bunched/reversing strands ahead of the top tie (autoClean=${autoClean}, got ${tieApproachReversalStrands})`
+          );
+          equal(
+            exposedBelowTieShelfRoots,
+            0,
+            `Rear Braid must have zero disconnected flat-cut upper-braid roots jutting out below the top tie (autoClean=${autoClean}, got ${exposedBelowTieShelfRoots})`
+          );
+          equal(
+            neckAndBehindEarSpikeVerts,
+            0,
+            `Rear Braid must have zero hanging spikes behind the ear or down the neck (autoClean=${autoClean}, got ${neckAndBehindEarSpikeVerts})`
+          );
+          ok(
+            midBraidStrands >= 70 && lowerBrushStrands >= 45,
+            `Rear Braid must preserve full S-woven mid-braid and lower brush past second cuff (autoClean=${autoClean}, mid=${midBraidStrands}, brush=${lowerBrushStrands})`
+          );
+
+          const restAngles = measurePostCuffEmergenceAnglesDeg(
+            cloud.positions,
+            cloud,
+            pinEnds
+          );
+          ok(
+            restAngles.sampleCount >= 60 &&
+              restAngles.meanDeg < 16 &&
+              restAngles.sharpBuckleCount === 0,
+            `Rear Braid must emerge smoothly from the high occipital scrunchie (autoClean=${autoClean}, mean=${restAngles.meanDeg.toFixed(2)}°, buckles=${restAngles.sharpBuckleCount})`
+          );
+
+          if (!autoClean) {
+            const physCfg = createDefaultChaosPhysicsConfig();
+            physCfg.enabled = true;
+            physCfg.headMotion = 'manualDrag';
+            physCfg.windStrength = 0;
+
+            const invQuat = new THREE.Quaternion();
+            const tmpLocal = new THREE.Vector3();
+            let maxPinnedDriftM = 0;
+            let maxBraidSwingM = 0;
+
+            for (let frame = 0; frame < 90; frame++) {
+              const yawRad = Math.sin((frame + 1) * 0.24) * 0.68;
+              sim.setManualHeadAngles(yawRad, 0);
+              sim.step(1 / 60, physCfg, out.hairGeometry, cfg.geometry);
+
+              const defPos = sim.getDeformedStrandPositions();
+              const { pivot, translation, quaternion } = sim.getHeadTransform();
+              invQuat.copy(quaternion).invert();
+
+              for (let s = 0; s < S; s++) {
+                if (active && active[s] === 0) continue;
+                if ((cloud.strandGroupIds[s] ?? 0) !== 0) continue;
+                const pinS = pinEnds[s];
+                const sBase = s * P * 3;
+                for (let p = 0; p < P; p++) {
+                  const idx = sBase + p * 3;
+                  tmpLocal
+                    .set(
+                      defPos[idx] - pivot[0] - translation.x,
+                      defPos[idx + 1] - pivot[1] - translation.y,
+                      defPos[idx + 2] - pivot[2] - translation.z
+                    )
+                    .applyQuaternion(invQuat);
+                  const driftM =
+                    Math.hypot(
+                      tmpLocal.x + pivot[0] - cloud.positions[idx],
+                      tmpLocal.y + pivot[1] - cloud.positions[idx + 1],
+                      tmpLocal.z + pivot[2] - cloud.positions[idx + 2]
+                    ) * invScaleM;
+                  if (p <= pinS) {
+                    if (driftM > maxPinnedDriftM) maxPinnedDriftM = driftM;
+                  } else if (driftM > maxBraidSwingM) {
+                    maxBraidSwingM = driftM;
+                  }
+                }
+              }
+            }
+
+            ok(
+              maxPinnedDriftM < 0.00005,
+              `Pinned swept scalp, behind-ear, and lower nape on Rear Braid must stay < 0.05 mm drift under 60Hz yaw (got ${(maxPinnedDriftM * 1000).toFixed(4)} mm)`
+            );
+            ok(
+              maxBraidSwingM > 0.025,
+              `Free S-woven braid below occipital scrunchie must swing > 25 mm under 60Hz yaw (got ${(maxBraidSwingM * 1000).toFixed(2)} mm)`
+            );
+          }
+        } finally {
+          out.hairGeometry.dispose();
+        }
+      }
+
+      // Untied draped back locks must never synthesize tiedGatherHubs
+      const untiedPipeline = new Mesh2HairPipeline();
+      let untiedCfg = createDefaultPipelineConfig();
+      untiedCfg = applyPresetToConfig(untiedCfg, 'sculpted');
+      untiedPipeline.setSource(untiedBust.group);
+      const untiedOut = untiedPipeline.run(untiedCfg);
+      try {
+        const untiedVol = untiedPipeline.getVolume()!;
+        equal(
+          untiedVol.tiedGatherHubs?.length ?? 0,
+          0,
+          'Untied draped hair must have zero tiedGatherHubs'
+        );
+      } finally {
+        untiedOut.hairGeometry.dispose();
+      }
+    } finally {
+      sim.dispose();
+      braidBust.dispose();
+      untiedBust.dispose();
+    }
+  }
+);
+
+test(
+  'Two-Phase Biological Scalp Growth -> Post-Groom 3D Accessory Measurement & Fitting: Same groom Before vs After comparison on Twin Tails and Rear Braid',
+  { timeout: 55000 },
+  () => {
+    const twinBust = buildCuffedTwinTailsWithLowerNapeBust();
+    const braidBust = buildHighOccipitalScrunchieBraidBust();
+    try {
+      const cases = [
+        {
+          label: 'Cuffed Twin Tails',
+          root: twinBust.group,
+          expectedAccessories: 2,
+        },
+        {
+          label: 'High-Occipital Scrunchie Rear Braid',
+          root: braidBust.group,
+          expectedAccessories: 2,
+        },
+      ];
+
+      for (const tc of cases) {
+        const pipeline = new Mesh2HairPipeline();
+        let cfg = createDefaultPipelineConfig();
+        cfg = applyPresetToConfig(cfg, 'sculpted');
+        cfg.trace.generationMethod = 'macroLocks';
+        cfg.trace.strandCount = 2400;
+        cfg.trace.fitAccessories = true;
+
+        pipeline.setSource(tc.root);
+        const fittedOut = pipeline.run(cfg);
+        const cloud = fittedOut.strands;
+
+        try {
+          ok(
+            cloud.unfittedPositions && cloud.fittedPositions,
+            `${tc.label} must expose both unfittedPositions (Before) and fittedPositions (After) on the same groom`
+          );
+          equal(cloud.accessoriesFitted, true);
+          equal(
+            cloud.measuredAccessories?.length,
+            tc.expectedAccessories,
+            `${tc.label} must measure ${tc.expectedAccessories} 3D hair accessories`
+          );
+
+          const unfitted = cloud.unfittedPositions!;
+          const fitted = cloud.fittedPositions!;
+          const S = cloud.strandCount;
+          const P = cloud.pointsPerStrand;
+          equal(unfitted.length, S * P * 3);
+          equal(fitted.length, S * P * 3);
+
+          // 1. Exact same dermal scalp roots (p = 0) before and after fitting
+          let maxRootDelta = 0;
+          let maxMidShaftDelta = 0;
+          for (let s = 0; s < S; s++) {
+            const rBase = s * P * 3;
+            const rDelta = Math.hypot(
+              fitted[rBase] - unfitted[rBase],
+              fitted[rBase + 1] - unfitted[rBase + 1],
+              fitted[rBase + 2] - unfitted[rBase + 2]
+            );
+            if (rDelta > maxRootDelta) maxRootDelta = rDelta;
+
+            for (let p = 1; p < P; p++) {
+              const o = rBase + p * 3;
+              const d = Math.hypot(
+                fitted[o] - unfitted[o],
+                fitted[o + 1] - unfitted[o + 1],
+                fitted[o + 2] - unfitted[o + 2]
+              );
+              if (d > maxMidShaftDelta) maxMidShaftDelta = d;
+            }
+          }
+          equal(
+            maxRootDelta,
+            0,
+            `${tc.label}: dermal scalp roots (p=0) must remain 100% untouched during post-groom accessory fitting`
+          );
+          ok(
+            maxMidShaftDelta > 0.004,
+            `${tc.label}: post-groom accessory fitting must physically seat strands into measured accessories (maxMidShaftDelta=${maxMidShaftDelta.toFixed(5)})`
+          );
+
+          // 2. Verify each measured accessory has real 3D geometry & compresses wider unfitted bundle cleanly inside outer shell
+          for (const acc of cloud.measuredAccessories!) {
+            ok(
+              acc.capturedStrandCount >= 40,
+              `${tc.label} accessory #${acc.id} must capture collected hair bundle (got ${acc.capturedStrandCount})`
+            );
+            ok(
+              acc.meanLumenRadius > 0 &&
+                acc.meanOuterRadius > acc.meanLumenRadius,
+              `${tc.label} accessory #${acc.id} must measure inner lumen < outer shell (${acc.meanLumenRadius.toFixed(4)} vs ${acc.meanOuterRadius.toFixed(4)})`
+            );
+
+            const [cx, cy, cz] = acc.center;
+            const [ax, ay, az] = acc.axis;
+            const [ux, uy, uz] = acc.uAxis;
+            const [vx, vy, vz] = acc.vAxis;
+            let unfittedMaxR = 0;
+            let fittedMaxR = 0;
+            let outsideShellCount = 0;
+
+            for (let s = 0; s < S; s++) {
+              if (cloud.strandActive && cloud.strandActive[s] === 0) continue;
+              const sBase = s * P * 3;
+              for (let p = 1; p < P - 2; p++) {
+                const o = sBase + p * 3;
+                const fdx = fitted[o] - cx;
+                const fdy = fitted[o + 1] - cy;
+                const fdz = fitted[o + 2] - cz;
+                const fAx = fdx * ax + fdy * ay + fdz * az;
+                if (
+                  fAx < acc.minAxial + acc.axialWidth * 0.22 ||
+                  fAx > acc.maxAxial - acc.axialWidth * 0.22
+                ) {
+                  continue;
+                }
+                const fu = fdx * ux + fdy * uy + fdz * uz;
+                const fv = fdx * vx + fdy * vy + fdz * vz;
+                const fr = Math.hypot(fu, fv);
+                if (fr > acc.meanOuterRadius * 1.45) continue;
+
+                // Skip short <1.4 cm scalp underlayer hairs sitting on adjacent temple skin that do not pass through the sleeve
+                let remArc = 0;
+                for (let q = p + 1; q < P; q++) {
+                  const q0 = sBase + (q - 1) * 3;
+                  const q1 = sBase + q * 3;
+                  remArc += Math.hypot(
+                    unfitted[q1] - unfitted[q0],
+                    unfitted[q1 + 1] - unfitted[q0 + 1],
+                    unfitted[q1 + 2] - unfitted[q0 + 2]
+                  );
+                }
+                if (remArc < acc.axialWidth * 0.75) continue;
+
+                const udx = unfitted[o] - cx;
+                const udy = unfitted[o + 1] - cy;
+                const udz = unfitted[o + 2] - cz;
+                const uu = udx * ux + udy * uy + udz * uz;
+                const uv = udx * vx + udy * vy + udz * vz;
+                const ur = Math.hypot(uu, uv);
+                if (
+                  Math.hypot(udx, udy, udz) >
+                  Math.hypot(acc.meanOuterRadius * 1.65, acc.axialWidth * 1.1)
+                ) {
+                  continue;
+                }
+                const disp = Math.hypot(fdx - udx, fdy - udy, fdz - udz);
+                if (disp <= 1e-5 && ur > acc.meanLumenRadius) {
+                  continue;
+                }
+
+                const theta = Math.atan2(fv, fu);
+                const normA =
+                  ((theta < 0 ? theta + Math.PI * 2 : theta) / (Math.PI * 2)) *
+                  acc.outerProfile.length;
+                const secIdx =
+                  Math.floor(normA) % Math.max(1, acc.outerProfile.length);
+                const localShellR =
+                  acc.outerProfile[secIdx] ?? acc.meanOuterRadius;
+
+                if (ur > unfittedMaxR) unfittedMaxR = ur;
+                if (fr > fittedMaxR) fittedMaxR = fr;
+                if (fr > Math.max(localShellR, acc.meanOuterRadius) * 1.02) {
+                  outsideShellCount++;
+                }
+              }
+            }
+
+            ok(
+              unfittedMaxR > fittedMaxR,
+              `${tc.label} accessory #${acc.id}: unfitted biological bundle radius (${unfittedMaxR.toFixed(4)}) must exceed fitted bore radius (${fittedMaxR.toFixed(4)})`
+            );
+            equal(
+              outsideShellCount,
+              0,
+              `${tc.label} accessory #${acc.id}: fitted bundle core must stay strictly inside measured accessory shell`
+            );
+          }
+
+          // 3. Same-groom Before vs After 3D geometry builder (used by Studio Compare mode)
+          const ba = pipeline.buildBeforeAfterAccessoryFitGeometries(
+            cfg.geometry,
+            false
+          );
+          ok(ba !== null && ba.hasMeasuredAccessories);
+          equal(ba!.accessoryCount, tc.expectedAccessories);
+          try {
+            const bPos = ba!.beforeHairGeometry.getAttribute('position');
+            const aPos = ba!.afterHairGeometry.getAttribute('position');
+            equal(
+              bPos.count,
+              aPos.count,
+              `${tc.label}: Before and After hair geometries must have identical vertex topology`
+            );
+            let diffVerts = 0;
+            for (let i = 0; i < bPos.count; i++) {
+              if (
+                Math.hypot(
+                  aPos.getX(i) - bPos.getX(i),
+                  aPos.getY(i) - bPos.getY(i),
+                  aPos.getZ(i) - bPos.getZ(i)
+                ) > 1e-4
+              ) {
+                diffVerts++;
+              }
+            }
+            ok(
+              diffVerts > 100,
+              `${tc.label}: Before vs After hair ribbon geometries must differ across accessory-fitted vertices (diffVerts=${diffVerts})`
+            );
+
+            const bMannIdx = ba!.beforeMannequinGeometry.getIndex();
+            const aMannIdx = ba!.afterMannequinGeometry.getIndex();
+            const bTriCount = bMannIdx
+              ? bMannIdx.count / 3
+              : ba!.beforeMannequinGeometry.getAttribute('position').count / 3;
+            const aTriCount = aMannIdx
+              ? aMannIdx.count / 3
+              : ba!.afterMannequinGeometry.getAttribute('position').count / 3;
+            ok(
+              bTriCount > 100 && aTriCount > bTriCount,
+              `${tc.label}: Before mannequin (accessories hidden, ${bTriCount} tris) must keep full skull under-cap while omitting accessory triangles present in After mannequin (${aTriCount} tris)`
+            );
+          } finally {
+            ba!.beforeHairGeometry.dispose();
+            ba!.afterHairGeometry.dispose();
+            ba!.beforeMannequinGeometry.dispose();
+            ba!.afterMannequinGeometry.dispose();
+          }
+
+          // 4. Toggling fitAccessories = false exposes the exact unfitted biological groom
+          const unfittedCfg = {
+            ...cfg,
+            trace: { ...cfg.trace, fitAccessories: false },
+          };
+          const unfittedOut = pipeline.run(unfittedCfg);
+          try {
+            equal(unfittedOut.strands.accessoriesFitted, false);
+            let maxUnfittedToggleDiff = 0;
+            for (let i = 0; i < unfitted.length; i++) {
+              const d = Math.abs(unfittedOut.strands.positions[i] - unfitted[i]);
+              if (d > maxUnfittedToggleDiff) maxUnfittedToggleDiff = d;
+            }
+            equal(
+              maxUnfittedToggleDiff,
+              0,
+              `${tc.label}: fitAccessories=false must output exact unfitted biological groom`
+            );
+          } finally {
+            unfittedOut.hairGeometry.dispose();
+          }
+        } finally {
+          fittedOut.hairGeometry.dispose();
+        }
+      }
+    } finally {
+      twinBust.dispose();
+      braidBust.dispose();
+    }
+  }
+);

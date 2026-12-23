@@ -76,6 +76,8 @@ export type ViewDisplayMode =
 
 export type BaseMeshVisibility = 'full' | 'faceOnly' | 'hidden';
 
+export type AccessoryFitViewMode = 'after' | 'before' | 'split';
+
 export interface SemanticBrushConfig {
   enabled: boolean;
   /** 1..5 = groom_group_id 0..4, 0 = force skin/exclude, -1 = restore auto */
@@ -107,6 +109,8 @@ export interface HairViewportSettings {
   splitPosition: number;
   /** Show chroma-keyed bust + despilled remaining hair on Step 01 instead of raw green GLB */
   showKeyedPreview?: boolean;
+  /** Same-groom comparison between unfitted biological scalp growth and post-groom 3D accessory fitting */
+  accessoryFitView?: AccessoryFitViewMode;
   showSemanticZones: boolean;
   showMacroLocks: boolean;
   showGrowthZone: boolean;
@@ -189,6 +193,8 @@ export interface HairStats {
   groomStrandCounts: GroomGroupStrandCounts;
   resolvedGenerationMethod: ResolvedGenerationMethod;
   macroLockCount: number;
+  measuredAccessoryCount: number;
+  accessoriesFitted: boolean;
   manualStrokeCount: number;
   overriddenTriangleCount: number;
   hairRootPoints: HairRootPoint[];
